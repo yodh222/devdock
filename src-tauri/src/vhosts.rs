@@ -1,13 +1,15 @@
-use crate::config::{AppConfig, append_devdock_log, certs_dir, etc_dir};
+use crate::config::{AppConfig, LinkedSite, append_devdock_log, certs_dir, etc_dir};
 use anyhow::{anyhow, Context, Result};
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    KeyPair, KeyUsagePurpose, SanType,
+    KeyIdMethod, KeyPair, KeyUsagePurpose, SanType,
 };
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use time::{Duration, OffsetDateTime};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -28,6 +30,7 @@ pub struct SiteInfo {
     pub ssl_enabled: bool,
     pub cert_ready: bool,
     pub hosts_synced: bool,
+    pub is_linked: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,19 +42,21 @@ pub struct SslStatus {
 }
 
 pub fn detect_framework(project_dir: &Path) -> (String, PathBuf) {
-    // Laravel
     if project_dir.join("artisan").exists() && project_dir.join("public").is_dir() {
         return ("Laravel".to_string(), project_dir.join("public"));
     }
-    // Symfony
     if project_dir.join("symfony.lock").exists() && project_dir.join("public").is_dir() {
         return ("Symfony".to_string(), project_dir.join("public"));
     }
-    // WordPress
     if project_dir.join("wp-config.php").exists() || project_dir.join("wp-includes").is_dir() {
         return ("WordPress".to_string(), project_dir.to_path_buf());
     }
-    // Next.js / Vite / Node
+    if project_dir.join("manage.py").exists() {
+        return ("Django".to_string(), project_dir.to_path_buf());
+    }
+    if project_dir.join("pyproject.toml").exists() || project_dir.join("requirements.txt").exists() {
+        return ("Python".to_string(), project_dir.to_path_buf());
+    }
     let pkg_json = project_dir.join("package.json");
     if pkg_json.exists() {
         if let Ok(raw) = fs::read_to_string(&pkg_json) {
@@ -70,12 +75,14 @@ pub fn detect_framework(project_dir: &Path) -> (String, PathBuf) {
         }
         return ("Node.js".to_string(), project_dir.to_path_buf());
     }
-    // Generic PHP
     if project_dir.join("index.php").exists() {
         return ("PHP".to_string(), project_dir.to_path_buf());
     }
     if project_dir.join("public").join("index.php").exists() {
         return ("PHP".to_string(), project_dir.join("public"));
+    }
+    if project_dir.join("public").join("index.html").exists() {
+        return ("Static".to_string(), project_dir.join("public"));
     }
     ("Static".to_string(), project_dir.to_path_buf())
 }
@@ -95,70 +102,222 @@ fn slugify_domain_part(folder_name: &str) -> String {
     slug.trim_matches('-').to_string()
 }
 
-pub fn discover_sites(cfg: &AppConfig) -> Vec<SiteInfo> {
-    let www = PathBuf::from(&cfg.projects_dir);
-    if !www.exists() {
-        return Vec::new();
-    }
-
-    let hosts_content = fs::read_to_string(HOSTS_PATH).unwrap_or_default();
-    let suffix = cfg.domain_suffix.trim_start_matches('.');
-
-    let mut sites: Vec<SiteInfo> = fs::read_dir(&www)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_dir())
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_string();
-            !name.starts_with('.')
-        })
-        .map(|entry| {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let path = entry.path();
-            let slug = slugify_domain_part(&name);
-            let domain = format!("{}.{}", if slug.is_empty() { &name } else { &slug }, suffix);
-            let (framework, auto_doc_root) = detect_framework(&path);
-            let doc_root = cfg
-                .custom_doc_roots
-                .get(&name)
-                .map(PathBuf::from)
-                .unwrap_or(auto_doc_root);
-            let ssl_enabled = cfg.auto_ssl && !cfg.ssl_disabled_sites.contains(&name);
-            let cert_file = certs_dir().join(format!("{}.crt", domain));
-            let key_file = certs_dir().join(format!("{}.key", domain));
-            let cert_ready = cert_file.exists() && key_file.exists();
-            let hosts_synced = hosts_content.contains(&domain);
-            let scheme = if ssl_enabled && cert_ready {
-                "https"
+fn build_site_info(
+    cfg: &AppConfig,
+    hosts_content: &str,
+    name: String,
+    domain: String,
+    path: PathBuf,
+    custom_doc_root: Option<&str>,
+    ssl_enabled: bool,
+    is_linked: bool,
+) -> SiteInfo {
+    let (framework, auto_doc_root) = detect_framework(&path);
+    let doc_root = custom_doc_root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| {
+            let p = PathBuf::from(s);
+            if p.is_absolute() {
+                p
             } else {
-                "http"
-            };
-            let port_part = if scheme == "https" && cfg.ports.https != 443 {
-                format!(":{}", cfg.ports.https)
-            } else if scheme == "http" && cfg.ports.http != 80 {
-                format!(":{}", cfg.ports.http)
-            } else {
-                String::new()
-            };
-
-            SiteInfo {
-                name,
-                domain: domain.clone(),
-                url: format!("{}://{}{}", scheme, domain, port_part),
-                path: path.to_string_lossy().to_string(),
-                doc_root: doc_root.to_string_lossy().to_string(),
-                framework,
-                ssl_enabled,
-                cert_ready,
-                hosts_synced,
+                path.join(p)
             }
         })
-        .collect();
+        .unwrap_or(auto_doc_root);
 
-    sites.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    let cert_file = certs_dir().join(format!("{}.crt", domain));
+    let key_file = certs_dir().join(format!("{}.key", domain));
+    let cert_ready = cert_file.exists() && key_file.exists();
+    let hosts_synced = hosts_content.lines().any(|l| {
+        let trimmed = l.trim();
+        !trimmed.starts_with('#')
+            && trimmed
+                .split_whitespace()
+                .any(|tok| tok.eq_ignore_ascii_case(&domain))
+    });
+
+    let scheme = if ssl_enabled && cert_ready {
+        "https"
+    } else {
+        "http"
+    };
+    let port_part = if scheme == "https" && cfg.ports.https != 443 {
+        format!(":{}", cfg.ports.https)
+    } else if scheme == "http" && cfg.ports.http != 80 {
+        format!(":{}", cfg.ports.http)
+    } else {
+        String::new()
+    };
+
+    SiteInfo {
+        name,
+        domain: domain.clone(),
+        url: format!("{}://{}{}", scheme, domain, port_part),
+        path: path.to_string_lossy().to_string(),
+        doc_root: doc_root.to_string_lossy().to_string(),
+        framework,
+        ssl_enabled,
+        cert_ready,
+        hosts_synced,
+        is_linked,
+    }
+}
+
+pub fn discover_sites(cfg: &AppConfig) -> Vec<SiteInfo> {
+    let hosts_content = fs::read_to_string(HOSTS_PATH).unwrap_or_default();
+    let suffix = cfg.domain_suffix.trim_start_matches('.');
+    let mut sites: Vec<SiteInfo> = Vec::new();
+    let mut seen_domains: HashSet<String> = HashSet::new();
+
+    // 1. User-linked external projects (any folder on any drive with custom domain!)
+    for linked in &cfg.linked_sites {
+        let path = PathBuf::from(&linked.path);
+        if !path.exists() {
+            continue;
+        }
+        let domain_lower = linked.domain.to_lowercase();
+        if seen_domains.insert(domain_lower) {
+            sites.push(build_site_info(
+                cfg,
+                &hosts_content,
+                linked.name.clone(),
+                linked.domain.clone(),
+                path,
+                linked.doc_root.as_deref(),
+                linked.ssl_enabled,
+                true,
+            ));
+        }
+    }
+
+    // 2. Auto-discovered folders inside projects_dir (www/)
+    let www = PathBuf::from(&cfg.projects_dir);
+    if www.exists() {
+        if let Ok(entries) = fs::read_dir(&www) {
+            for entry in entries.flatten() {
+                if !entry.path().is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let slug = slugify_domain_part(&name);
+                let domain = format!("{}.{}", if slug.is_empty() { &name } else { &slug }, suffix);
+                if !seen_domains.insert(domain.to_lowercase()) {
+                    continue;
+                }
+                let ssl_enabled = cfg.auto_ssl && !cfg.ssl_disabled_sites.contains(&name);
+                let custom_dr = cfg.custom_doc_roots.get(&name).map(|s| s.as_str());
+                sites.push(build_site_info(
+                    cfg,
+                    &hosts_content,
+                    name,
+                    domain,
+                    entry.path(),
+                    custom_dr,
+                    ssl_enabled,
+                    false,
+                ));
+            }
+        }
+    }
+
+    sites.sort_by(|a, b| {
+        b.is_linked
+            .cmp(&a.is_linked)
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     sites
+}
+
+pub fn normalize_custom_domain(raw: &str, default_suffix: &str) -> String {
+    let cleaned = raw
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_lowercase();
+    if cleaned.contains('.') {
+        cleaned
+    } else {
+        let slug = slugify_domain_part(&cleaned);
+        let suf = default_suffix.trim_start_matches('.');
+        format!("{}.{}", if slug.is_empty() { "app" } else { &slug }, suf)
+    }
+}
+
+pub fn link_existing_project(
+    cfg: &mut AppConfig,
+    path: String,
+    custom_domain: String,
+    doc_root: Option<String>,
+    ssl_enabled: bool,
+) -> Result<LinkedSite> {
+    let dir = PathBuf::from(&path);
+    if !dir.exists() || !dir.is_dir() {
+        return Err(anyhow!("Folder does not exist: {}", path));
+    }
+    let name = dir
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "project".to_string());
+    let domain = normalize_custom_domain(
+        if custom_domain.trim().is_empty() {
+            &name
+        } else {
+            &custom_domain
+        },
+        &cfg.domain_suffix,
+    );
+
+    // Replace existing link with same domain or path
+    cfg.linked_sites.retain(|s| {
+        !s.domain.eq_ignore_ascii_case(&domain) && !s.path.eq_ignore_ascii_case(&path)
+    });
+
+    let linked = LinkedSite {
+        name,
+        domain: domain.clone(),
+        path,
+        doc_root: doc_root.filter(|s| !s.trim().is_empty()),
+        ssl_enabled,
+    };
+    cfg.linked_sites.push(linked.clone());
+    append_devdock_log("INFO", &format!("Linked external project {} -> {}", linked.path, domain));
+    Ok(linked)
+}
+
+pub fn unlink_project(cfg: &mut AppConfig, domain: &str) -> Result<()> {
+    let before = cfg.linked_sites.len();
+    cfg.linked_sites
+        .retain(|s| !s.domain.eq_ignore_ascii_case(domain));
+    if cfg.linked_sites.len() == before {
+        return Err(anyhow!("Linked site '{}' not found.", domain));
+    }
+    append_devdock_log("INFO", &format!("Unlinked project {}", domain));
+    Ok(())
+}
+
+fn make_ca_params() -> CertificateParams {
+    let mut params = CertificateParams::default();
+    let now = OffsetDateTime::now_utc();
+    params.not_before = now - Duration::days(1);
+    params.not_after = now + Duration::days(3650); // 10 years
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_identifier_method = KeyIdMethod::Sha256;
+    params.use_authority_key_identifier_extension = true;
+
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, "DevDock Local Development Root CA");
+    dn.push(DnType::OrganizationName, "DevDock");
+    params.distinguished_name = dn;
+    params.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    params
 }
 
 pub fn ensure_root_ca() -> Result<(PathBuf, PathBuf)> {
@@ -171,24 +330,13 @@ pub fn ensure_root_ca() -> Result<(PathBuf, PathBuf)> {
         return Ok((ca_cert_path, ca_key_path));
     }
 
-    let mut params = CertificateParams::default();
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, "DevDock Local Development Root CA");
-    dn.push(DnType::OrganizationName, "DevDock");
-    params.distinguished_name = dn;
-    params.key_usages = vec![
-        KeyUsagePurpose::KeyCertSign,
-        KeyUsagePurpose::CrlSign,
-        KeyUsagePurpose::DigitalSignature,
-    ];
-
+    let params = make_ca_params();
     let key_pair = KeyPair::generate()?;
     let cert = params.self_signed(&key_pair)?;
 
     fs::write(&ca_cert_path, cert.pem())?;
     fs::write(&ca_key_path, key_pair.serialize_pem())?;
-    append_devdock_log("INFO", "Generated DevDock Local Root CA certificate");
+    append_devdock_log("INFO", "Generated DevDock Local Root CA certificate (10y)");
 
     Ok((ca_cert_path, ca_key_path))
 }
@@ -206,13 +354,19 @@ pub fn ensure_site_cert(domain: &str) -> Result<(PathBuf, PathBuf)> {
     let ca_key_pem = fs::read_to_string(&ca_key_path)?;
     let ca_cert_pem = fs::read_to_string(&ca_cert_path)?;
     let ca_key = KeyPair::from_pem(&ca_key_pem)?;
-    let ca_params = CertificateParams::from_ca_cert_pem(&ca_cert_pem)?;
+    let mut ca_params = CertificateParams::from_ca_cert_pem(&ca_cert_pem)?;
+    ca_params.key_identifier_method = KeyIdMethod::Sha256;
     let ca_cert = ca_params.self_signed(&ca_key)?;
 
-    let mut site_params = CertificateParams::new(vec![
-        domain.to_string(),
-        format!("*.{}", domain),
-    ])?;
+    // Chrome/Brave strictly require leaf cert validity <= 398 days! Use 365 days.
+    let now = OffsetDateTime::now_utc();
+    let mut site_params =
+        CertificateParams::new(vec![domain.to_string(), format!("*.{}", domain)])?;
+    site_params.not_before = now - Duration::days(1);
+    site_params.not_after = now + Duration::days(365);
+    site_params.key_identifier_method = KeyIdMethod::Sha256;
+    site_params.use_authority_key_identifier_extension = true;
+
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, domain);
     dn.push(DnType::OrganizationName, "DevDock Local Site");
@@ -221,14 +375,23 @@ pub fn ensure_site_cert(domain: &str) -> Result<(PathBuf, PathBuf)> {
         SanType::DnsName(domain.try_into()?),
         SanType::DnsName(format!("*.{}", domain).try_into()?),
     ];
+    site_params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
+    ];
     site_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
 
     let site_key = KeyPair::generate()?;
     let site_cert = site_params.signed_by(&site_key, &ca_cert, &ca_key)?;
 
-    fs::write(&cert_path, site_cert.pem())?;
+    // Fullchain PEM (leaf + Root CA) so browsers always verify chain cleanly
+    let fullchain = format!("{}\n{}", site_cert.pem(), ca_cert_pem);
+    fs::write(&cert_path, fullchain)?;
     fs::write(&key_path, site_key.serialize_pem())?;
-    append_devdock_log("INFO", &format!("Generated local TLS certificate for {}", domain));
+    append_devdock_log(
+        "INFO",
+        &format!("Generated 365-day local TLS certificate for {}", domain),
+    );
 
     Ok((cert_path, key_path))
 }
@@ -294,7 +457,6 @@ pub fn regenerate_vhosts(cfg: &AppConfig) -> Result<usize> {
     let sites_dir = etc_dir().join("nginx").join("sites-enabled");
     fs::create_dir_all(&sites_dir)?;
 
-    // Clear old generated site configs
     if let Ok(entries) = fs::read_dir(&sites_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -304,7 +466,7 @@ pub fn regenerate_vhosts(cfg: &AppConfig) -> Result<usize> {
         }
     }
 
-    if !cfg.auto_vhosts {
+    if !cfg.auto_vhosts && cfg.linked_sites.is_empty() {
         return Ok(0);
     }
 
@@ -393,7 +555,6 @@ pub fn sync_windows_hosts(cfg: &AppConfig) -> Result<String> {
     let sites = discover_sites(cfg);
     let existing = fs::read_to_string(HOSTS_PATH).unwrap_or_default();
 
-    // Strip previous DevDock managed section
     let mut cleaned_lines: Vec<&str> = Vec::new();
     let mut inside_block = false;
     for line in existing.lines() {
@@ -410,7 +571,6 @@ pub fn sync_windows_hosts(cfg: &AppConfig) -> Result<String> {
         }
     }
 
-    // Trim trailing empty lines
     while cleaned_lines.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
         cleaned_lines.pop();
     }
@@ -427,13 +587,11 @@ pub fn sync_windows_hosts(cfg: &AppConfig) -> Result<String> {
         output.push_str("\r\n");
     }
 
-    // Try writing directly first (succeeds if DevDock runs elevated)
     if fs::write(HOSTS_PATH, &output).is_ok() {
         append_devdock_log("INFO", &format!("Synced {} domains to Windows hosts file", sites.len()));
         return Ok(format!("Synced {} local domains to hosts file.", sites.len()));
     }
 
-    // Otherwise write staging file & invoke single UAC-elevated copy via PowerShell
     let staging = crate::config::tmp_dir().join("devdock-hosts.tmp");
     fs::create_dir_all(crate::config::tmp_dir())?;
     fs::write(&staging, &output)?;

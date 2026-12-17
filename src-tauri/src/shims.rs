@@ -207,13 +207,24 @@ fn collect_shim_specs(cfg: &AppConfig) -> Vec<ShimSpec> {
         }
     }
 
-    // 6. Nginx, Apache, Redis, Mailpit
+    // 6. Bun, Go, Deno, uv, PostgreSQL, Nginx, Caddy, Apache, Redis, Mailpit, HeidiSQL
     let singles: &[(&str, &str, &[&str])] = &[
+        ("bun", "bun", &["bun.exe"]),
+        ("bunx", "bun", &["bun.exe"]),
+        ("go", "go", &["go.exe"]),
+        ("gofmt", "go", &["gofmt.exe"]),
+        ("deno", "deno", &["deno.exe"]),
+        ("uv", "uv", &["uv.exe"]),
+        ("uvx", "uv", &["uvx.exe"]),
+        ("psql", "postgres", &["psql.exe"]),
+        ("pg_dump", "postgres", &["pg_dump.exe"]),
         ("nginx", "nginx", &["nginx.exe"]),
+        ("caddy", "caddy", &["caddy.exe"]),
         ("httpd", "apache", &["httpd.exe"]),
         ("redis-server", "redis", &["redis-server.exe"]),
         ("redis-cli", "redis", &["redis-cli.exe"]),
         ("mailpit", "mailpit", &["mailpit.exe"]),
+        ("heidisql", "heidisql", &["heidisql.exe"]),
     ];
     for (cmd, tool, exes) in singles {
         if let (Some(ver), Some(root)) = (
@@ -221,13 +232,23 @@ fn collect_shim_specs(cfg: &AppConfig) -> Vec<ShimSpec> {
             active_tool_root(cfg, tool),
         ) {
             if let Some(target) = find_tool_executable(cfg, tool, exes) {
+                let mut extra = vec![root.clone()];
+                let bin_sub = root.join("bin");
+                if bin_sub.is_dir() {
+                    extra.insert(0, bin_sub);
+                }
+                let prefix = if *cmd == "bunx" {
+                    Some("x".to_string())
+                } else {
+                    None
+                };
                 push_spec(ShimSpec {
                     command: (*cmd).to_string(),
                     tool_id: (*tool).to_string(),
                     version: ver.clone(),
                     target_exe: target,
-                    extra_args_prefix: None,
-                    extra_path_dirs: vec![root],
+                    extra_args_prefix: prefix,
+                    extra_path_dirs: extra,
                     is_batch_target: false,
                 });
             }

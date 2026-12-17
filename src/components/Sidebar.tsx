@@ -1,5 +1,6 @@
 import {
   Activity,
+  Database,
   FolderOpen,
   Globe,
   Layers,
@@ -27,6 +28,7 @@ interface SidebarProps {
   onStartAll: () => void;
   onStopAll: () => void;
   onOpenTerminal: () => void;
+  onOpenDbManager: () => void;
   onOpenProjectsDir: () => void;
   onOpenCommandPalette: () => void;
 }
@@ -42,6 +44,7 @@ export function Sidebar({
   onStartAll,
   onStopAll,
   onOpenTerminal,
+  onOpenDbManager,
   onOpenProjectsDir,
   onOpenCommandPalette,
 }: SidebarProps) {
@@ -103,7 +106,7 @@ export function Sidebar({
               DevDock
             </div>
             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              v1.1 · Rust Core
+              v1.2 · Rust Core
             </div>
           </div>
         </div>
@@ -191,17 +194,27 @@ export function Sidebar({
 
       {/* Quick Utility Footer */}
       <div className="p-3 border-t border-slate-200 dark:border-slate-800/90 space-y-1.5">
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
           <button
             onClick={onOpenTerminal}
-            className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-white dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 hover:border-emerald-500/50 hover:text-emerald-600 dark:hover:text-emerald-400 transition cursor-pointer"
+            title="Open Isolated Dev Terminal"
+            className="flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-medium bg-white dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 hover:border-emerald-500/50 hover:text-emerald-600 dark:hover:text-emerald-400 transition cursor-pointer"
           >
             <Terminal className="w-3.5 h-3.5" />
-            Terminal
+            Term
+          </button>
+          <button
+            onClick={onOpenDbManager}
+            title="Open Database Manager (Adminer / phpMyAdmin / HeidiSQL)"
+            className="flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-medium bg-white dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 hover:border-purple-500/50 hover:text-purple-500 dark:hover:text-purple-400 transition cursor-pointer"
+          >
+            <Database className="w-3.5 h-3.5" />
+            DBMS
           </button>
           <button
             onClick={onOpenProjectsDir}
-            className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-white dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 hover:border-sky-500/50 hover:text-sky-600 dark:hover:text-sky-400 transition cursor-pointer"
+            title="Open Projects Root Folder"
+            className="flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-medium bg-white dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 hover:border-sky-500/50 hover:text-sky-600 dark:hover:text-sky-400 transition cursor-pointer"
           >
             <FolderOpen className="w-3.5 h-3.5" />
             Root

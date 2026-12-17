@@ -20,7 +20,7 @@ use services::ServiceStatus;
 use shims::ShimInfo;
 use state::AppState;
 use std::collections::HashSet;
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use vhosts::{SiteInfo, SslStatus};
 
 #[tauri::command]
@@ -186,7 +186,13 @@ async fn toggle_site_ssl(
 ) -> Result<Vec<SiteInfo>, String> {
     let cfg = {
         let mut cfg = state.config.write().await;
-        if enable {
+        if let Some(linked) = cfg
+            .linked_sites
+            .iter_mut()
+            .find(|s| s.name == site_name || s.domain == site_name)
+        {
+            linked.ssl_enabled = enable;
+        } else if enable {
             cfg.ssl_disabled_sites.retain(|s| s != &site_name);
         } else if !cfg.ssl_disabled_sites.contains(&site_name) {
             cfg.ssl_disabled_sites.push(site_name.clone());
@@ -196,12 +202,107 @@ async fn toggle_site_ssl(
     };
 
     let _ = vhosts::regenerate_vhosts(&cfg);
-    // Reload nginx if running
     let nginx_running = state.processes.read().await.contains_key("nginx");
     if nginx_running {
         let _ = services::restart_service(&state, "nginx").await;
     }
     Ok(vhosts::discover_sites(&cfg))
+}
+
+#[tauri::command]
+async fn link_existing_project(
+    state: State<'_, AppState>,
+    path: String,
+    custom_domain: String,
+    doc_root: Option<String>,
+    ssl_enabled: bool,
+    sync_hosts: bool,
+) -> Result<Vec<SiteInfo>, String> {
+    let cfg = {
+        let mut cfg = state.config.write().await;
+        vhosts::link_existing_project(&mut cfg, path, custom_domain, doc_root, ssl_enabled)
+            .map_err(|e| e.to_string())?;
+        save_config(&cfg).map_err(|e| e.to_string())?;
+        cfg.clone()
+    };
+
+    vhosts::regenerate_vhosts(&cfg).map_err(|e| e.to_string())?;
+    if sync_hosts {
+        let _ = vhosts::sync_windows_hosts(&cfg);
+    }
+    let nginx_running = state.processes.read().await.contains_key("nginx");
+    if nginx_running {
+        let _ = services::restart_service(&state, "nginx").await;
+    }
+    Ok(vhosts::discover_sites(&cfg))
+}
+
+#[tauri::command]
+async fn unlink_project(state: State<'_, AppState>, domain: String) -> Result<Vec<SiteInfo>, String> {
+    let cfg = {
+        let mut cfg = state.config.write().await;
+        vhosts::unlink_project(&mut cfg, &domain).map_err(|e| e.to_string())?;
+        save_config(&cfg).map_err(|e| e.to_string())?;
+        cfg.clone()
+    };
+
+    let _ = vhosts::regenerate_vhosts(&cfg);
+    let nginx_running = state.processes.read().await.contains_key("nginx");
+    if nginx_running {
+        let _ = services::restart_service(&state, "nginx").await;
+    }
+    Ok(vhosts::discover_sites(&cfg))
+}
+
+#[tauri::command]
+async fn open_site_url(state: State<'_, AppState>, url: String) -> Result<(), String> {
+    // Auto-start Nginx & PHP if installed and not yet running so browser never hangs!
+    let _ = services::ensure_web_stack_running(&state).await;
+    tools::open_path_or_url(&url).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_db_manager(state: State<'_, AppState>, tool_id: String) -> Result<String, String> {
+    let cfg = state.config.read().await.clone();
+
+    // Auto-start MariaDB if installed & stopped so DB connection works right away!
+    if cfg.active_versions.contains_key("mariadb") && !services::is_port_open(cfg.ports.mariadb) {
+        let _ = services::start_service(&state, "mariadb").await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+
+    match tool_id.as_str() {
+        "heidisql" => {
+            let exe = config::find_tool_executable(&cfg, "heidisql", &["heidisql.exe"])
+                .ok_or_else(|| "HeidiSQL is not installed yet. Install it in Runtimes first.".to_string())?;
+            let mut cmd = std::process::Command::new(exe);
+            cmd.args(["-h", "127.0.0.1", "-u", "root", "-P", &cfg.ports.mariadb.to_string()]);
+            cmd.spawn().map_err(|e| e.to_string())?;
+            Ok("Launched HeidiSQL Portable!".to_string())
+        }
+        "adminer" => {
+            services::start_service(&state, "adminer")
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let url = format!(
+                "http://127.0.0.1:{}/?server=127.0.0.1:{}&username=root",
+                cfg.ports.adminer, cfg.ports.mariadb
+            );
+            tools::open_path_or_url(&url).map_err(|e| e.to_string())?;
+            Ok(format!("Opened Adminer at {}", url))
+        }
+        "phpmyadmin" => {
+            services::start_service(&state, "phpmyadmin")
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let url = format!("http://127.0.0.1:{}/", cfg.ports.phpmyadmin);
+            tools::open_path_or_url(&url).map_err(|e| e.to_string())?;
+            Ok(format!("Opened phpMyAdmin at {}", url))
+        }
+        _ => Err(format!("Unknown DB manager: {}", tool_id)),
+    }
 }
 
 #[tauri::command]
@@ -396,7 +497,7 @@ pub fn run() {
             let handle = app.handle();
             let _ = tray::setup_tray(handle);
 
-            // Regenerate dynamic shims & auto-start services if enabled
+            // Regenerate dynamic shims, auto-refresh live internet catalog & auto-start services
             let app_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let state = app_handle.state::<AppState>();
@@ -404,6 +505,18 @@ pub fn run() {
                 let _ = shims::regenerate_shims(&cfg);
                 if cfg.auto_start_services {
                     let _ = services::start_all(&state).await;
+                }
+                // Live-fetch latest software versions from the internet in the background!
+                let discovered = {
+                    let mut cat = state.catalog.write().await;
+                    refresh_catalog_from_upstream(&mut cat).await
+                };
+                if !discovered.is_empty() {
+                    append_devdock_log(
+                        "INFO",
+                        &format!("Auto-synced {} live releases from internet", discovered.len()),
+                    );
+                    let _ = app_handle.emit("catalog-updated", discovered.len());
                 }
             });
             Ok(())
@@ -444,6 +557,10 @@ pub fn run() {
             stop_all_services,
             get_sites,
             toggle_site_ssl,
+            link_existing_project,
+            unlink_project,
+            open_site_url,
+            open_db_manager,
             sync_vhosts_and_hosts,
             get_ssl_status,
             trust_root_ca,

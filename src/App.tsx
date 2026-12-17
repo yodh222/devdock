@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CommandPalette } from "./components/CommandPalette";
+import { DbManagerModal } from "./components/DbManagerModal";
+import { LinkProjectModal } from "./components/LinkProjectModal";
 import { QuickCreateModal } from "./components/QuickCreateModal";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
@@ -46,6 +48,8 @@ export default function App() {
 
   const [cmdOpen, setCmdOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [dbModalOpen, setDbModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const notify = useCallback(
@@ -124,9 +128,10 @@ export default function App() {
     };
   }, [refreshCore, refreshPorts, refreshTelemetry]);
 
-  // Listen to real-time Rust download progress events
+  // Listen to real-time Rust download progress & live internet catalog sync events
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let unlistenDl: (() => void) | undefined;
+    let unlistenCat: (() => void) | undefined;
     void api
       .onDownloadProgress((ev) => {
         const key = `${ev.toolId}:${ev.version}`;
@@ -146,12 +151,22 @@ export default function App() {
         }
       })
       .then((fn) => {
-        unlisten = fn;
+        unlistenDl = fn;
+      })
+      .catch(() => {});
+
+    void api
+      .onCatalogUpdated(() => {
+        void refreshCore();
+      })
+      .then((fn) => {
+        unlistenCat = fn;
       })
       .catch(() => {});
 
     return () => {
-      unlisten?.();
+      unlistenDl?.();
+      unlistenCat?.();
     };
   }, [notify, refreshCore]);
 
@@ -403,6 +418,67 @@ export default function App() {
     }
   };
 
+  const handleLinkProject = async (
+    path: string,
+    customDomain: string,
+    docRoot: string | null,
+    sslEnabled: boolean,
+    syncHosts: boolean
+  ) => {
+    try {
+      const updated = await api.linkExistingProject(
+        path,
+        customDomain,
+        docRoot,
+        sslEnabled,
+        syncHosts
+      );
+      setSites(updated);
+      notify(
+        "success",
+        "Project Linked!",
+        `${customDomain} is ready — click the URL to auto-start & open.`
+      );
+    } catch (e) {
+      notify("error", "Failed to link project", String(e));
+      throw e;
+    }
+  };
+
+  const handleUnlinkProject = async (domain: string) => {
+    try {
+      const updated = await api.unlinkProject(domain);
+      setSites(updated);
+      notify("info", `Unlinked ${domain}`, "Your project files were untouched.");
+    } catch (e) {
+      notify("error", "Unlink failed", String(e));
+    }
+  };
+
+  const handleOpenSiteUrl = async (url: string) => {
+    try {
+      await api.openSiteUrl(url);
+      await refreshCore();
+    } catch (e) {
+      notify("error", "Could not open site", String(e));
+    }
+  };
+
+  const handleOpenDbManager = async (toolId: string) => {
+    try {
+      const msg = await api.openDbManager(toolId);
+      await refreshCore();
+      notify("success", "Database Manager Ready", msg);
+    } catch (e) {
+      notify("error", `Could not open ${toolId}`, String(e));
+      throw e;
+    }
+  };
+
+  const webServerRunning = services.some(
+    (s) => (s.id === "nginx" || s.id === "apache") && s.running
+  );
+
   const runningCount = services.filter((s) => s.running).length;
   const installedServiceCount = services.filter((s) => s.installed).length;
   const updatesCount = runtimes.filter((r) => r.updateAvailable).length;
@@ -424,6 +500,7 @@ export default function App() {
           onStartAll={handleStartAll}
           onStopAll={handleStopAll}
           onOpenTerminal={() => void api.openDevTerminal().catch((e) => notify("error", "Terminal error", String(e)))}
+          onOpenDbManager={() => setDbModalOpen(true)}
           onOpenProjectsDir={() =>
             config &&
             void api.openExternal(config.projectsDir).catch((e) => notify("error", "Cannot open folder", String(e)))
@@ -448,6 +525,9 @@ export default function App() {
                 onInstallRecommended={handleInstallRecommended}
                 onQuickInstallStarterStack={handleQuickInstallStarterStack}
                 onOpenTerminal={() => void api.openDevTerminal()}
+                onOpenDbManager={() => setDbModalOpen(true)}
+                onOpenLinkProject={() => setLinkOpen(true)}
+                onOpenSiteUrl={(u) => void handleOpenSiteUrl(u)}
                 onOpenExternal={(t) => void api.openExternal(t)}
                 onSyncHosts={handleSyncHosts}
                 onOpenQuickCreate={() => setCreateOpen(true)}
@@ -482,13 +562,18 @@ export default function App() {
               <SitesPage
                 sites={sites}
                 sslStatus={sslStatus}
+                webServerRunning={webServerRunning}
                 projectsDir={config?.projectsDir ?? ""}
                 domainSuffix={config?.domainSuffix ?? "test"}
                 syncingHosts={syncingHosts}
                 onSyncHosts={handleSyncHosts}
                 onTrustCa={handleTrustCa}
+                onStartAll={handleStartAll}
                 onToggleSiteSsl={handleToggleSiteSsl}
+                onUnlinkProject={(d) => void handleUnlinkProject(d)}
                 onOpenQuickCreate={() => setCreateOpen(true)}
+                onOpenLinkProject={() => setLinkOpen(true)}
+                onOpenSiteUrl={(u) => void handleOpenSiteUrl(u)}
                 onOpenExternal={(t) => void api.openExternal(t)}
                 onOpenVscode={(p) =>
                   void api
@@ -563,6 +648,21 @@ export default function App() {
         domainSuffix={config?.domainSuffix ?? "test"}
         onClose={() => setCreateOpen(false)}
         onCreate={handleQuickCreate}
+      />
+
+      <LinkProjectModal
+        open={linkOpen}
+        domainSuffix={config?.domainSuffix ?? "test"}
+        onClose={() => setLinkOpen(false)}
+        onLink={handleLinkProject}
+      />
+
+      <DbManagerModal
+        open={dbModalOpen}
+        runtimes={runtimes}
+        onClose={() => setDbModalOpen(false)}
+        onInstall={handleInstallRuntime}
+        onOpenDbManager={handleOpenDbManager}
       />
 
       <ToastStack

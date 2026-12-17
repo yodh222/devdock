@@ -120,6 +120,7 @@ async fn do_install(
     fs::create_dir_all(tmp_dir())?;
     let ext = match release.file_type.as_str() {
         "phar" => "phar",
+        "php" => "php",
         "tar.gz" => "tar.gz",
         _ => "zip",
     };
@@ -191,6 +192,21 @@ async fn do_install(
         fs::copy(&tmp_file_path, &phar_dest)?;
         let bat_dest = target_dir.join("composer.bat");
         fs::write(&bat_dest, "@echo off\r\nphp \"%~dp0composer.phar\" %*\r\n")?;
+    } else if release.file_type == "php" {
+        emit_progress(
+            app,
+            DownloadProgressEvent {
+                tool_id: tool_id.to_string(),
+                version: release.version.clone(),
+                stage: "configuring".to_string(),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                percent: 92.0,
+                message: format!("Configuring {} web app...", tool_id),
+            },
+        );
+        let index_dest = target_dir.join("index.php");
+        fs::copy(&tmp_file_path, &index_dest)?;
     } else if release.file_type == "tar.gz" {
         emit_progress(
             app,
@@ -368,6 +384,70 @@ fn post_install_setup(tool_id: &str, root: &Path) -> Result<()> {
                 let _ = cmd.output();
             }
         }
+    } else if tool_id == "postgres" {
+        let pg_data = data_dir().join("postgres");
+        let is_empty = fs::read_dir(&pg_data)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(true);
+        if is_empty {
+            let initdb = root.join("bin").join("initdb.exe");
+            if initdb.exists() {
+                let mut cmd = std::process::Command::new(initdb);
+                cmd.args([
+                    "-D",
+                    &pg_data.to_string_lossy(),
+                    "-U",
+                    "postgres",
+                    "-E",
+                    "UTF8",
+                    "--no-locale",
+                ]);
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x08000000);
+                }
+                let _ = cmd.output();
+            }
+        }
+    } else if tool_id == "adminer" {
+        // Install a clean dark minimalist Adminer CSS skin automatically!
+        let css_path = root.join("adminer.css");
+        if !css_path.exists() {
+            let _ = fs::write(
+                &css_path,
+                r#"body { font-family: Inter, system-ui, sans-serif; background: #0b1120; color: #e2e8f0; }
+a, a:visited { color: #34d399; text-decoration: none; }
+a:hover { text-decoration: underline; }
+#menu { background: #0f172a; border-right: 1px solid #1e293b; color: #cbd5e1; }
+#menu h1 { background: #0f172a; border-bottom: 1px solid #1e293b; color: #f8fafc; }
+#content { background: #0b1120; }
+table { border-color: #1e293b; }
+th, thead td { background: #1e293b; color: #f1f5f9; border-color: #334155; }
+td { background: #0f172a; border-color: #1e293b; color: #e2e8f0; }
+tr.odd td { background: #111827; }
+input, select, textarea { background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; }
+input[type=submit] { background: #22c55e; color: #052e16; font-weight: 600; border: none; padding: 6px 14px; cursor: pointer; }
+.message { background: rgba(34,197,94,0.12); border: 1px solid rgba(34,197,94,0.3); color: #4ade80; }
+.error { background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.3); color: #f87171; }
+"#,
+            );
+        }
+    } else if tool_id == "phpmyadmin" {
+        // Auto-configure phpMyAdmin for 1-click local MariaDB/MySQL root login (no password prompt friction!)
+        let cfg_path = root.join("config.inc.php");
+        let pma_cfg = r#"<?php
+$cfg['blowfish_secret'] = 'devdock-local-pma-secret-32chars!';
+$i = 0;
+$i++;
+$cfg['Servers'][$i]['auth_type'] = 'config';
+$cfg['Servers'][$i]['host'] = '127.0.0.1';
+$cfg['Servers'][$i]['user'] = 'root';
+$cfg['Servers'][$i]['password'] = '';
+$cfg['Servers'][$i]['AllowNoPassword'] = true;
+$cfg['SendErrorReports'] = 'never';
+"#;
+        let _ = fs::write(&cfg_path, pma_cfg);
     }
     Ok(())
 }

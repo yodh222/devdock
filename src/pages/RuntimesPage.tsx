@@ -5,6 +5,7 @@ import {
   Download,
   ExternalLink,
   RefreshCw,
+  Search,
   Trash2,
 } from "lucide-react";
 import type { DownloadProgressEvent, RuntimeToolView } from "../types";
@@ -25,6 +26,7 @@ const CATEGORIES = [
   { id: "web", label: "Web Servers" },
   { id: "language", label: "Languages" },
   { id: "database", label: "Database" },
+  { id: "dbms", label: "DBMS" },
   { id: "cache", label: "Cache" },
   { id: "tools", label: "Dev Tools" },
 ];
@@ -40,14 +42,23 @@ export function RuntimesPage({
   onOpenExternal,
 }: RuntimesPageProps) {
   const [category, setCategory] = useState("all");
+  const [query, setQuery] = useState("");
   const [selectedVersions, setSelectedVersions] = useState<
     Record<string, string>
   >({});
 
   const filtered = useMemo(() => {
-    if (category === "all") return runtimes;
-    return runtimes.filter((r) => r.category === category);
-  }, [category, runtimes]);
+    const q = query.trim().toLowerCase();
+    return runtimes.filter((r) => {
+      if (category !== "all" && r.category !== category) return false;
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        r.description.toLowerCase().includes(q) ||
+        r.id.toLowerCase().includes(q)
+      );
+    });
+  }, [category, query, runtimes]);
 
   const updatable = runtimes.filter((r) => r.updateAvailable && r.latestVersion);
 
@@ -95,21 +106,33 @@ export function RuntimesPage({
         </div>
       </div>
 
-      {/* Category Pills */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {CATEGORIES.map((c) => (
-          <button
-            key={c.id}
-            onClick={() => setCategory(c.id)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-              category === c.id
-                ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950"
-                : "bg-white dark:bg-[#0F172A] text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
-            }`}
-          >
-            {c.label}
-          </button>
-        ))}
+      {/* Category Pills + Search */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {CATEGORIES.map((c) => (
+            <button
+              key={c.id}
+              onClick={() => setCategory(c.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                category === c.id
+                  ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950"
+                  : "bg-white dark:bg-[#0F172A] text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
+              }`}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-64">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search 18+ tools (php, bun, go, pma...)"
+            className="w-full pl-8 pr-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+          />
+        </div>
       </div>
 
       {/* Runtime Cards */}

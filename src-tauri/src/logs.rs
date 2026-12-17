@@ -19,6 +19,7 @@ pub fn list_log_sources() -> Vec<LogFileInfo> {
         ("nginx-access", "Nginx Access", "nginx-access.log"),
         ("php", "PHP-CGI", "php-cgi.log"),
         ("mariadb", "MariaDB", "mariadb.log"),
+        ("postgres", "PostgreSQL", "postgres.log"),
         ("redis", "Redis", "redis.log"),
         ("mailpit", "Mailpit", "mailpit.log"),
     ];
@@ -44,6 +45,7 @@ fn filename_for_log_id(id: &str) -> &'static str {
         "nginx-access" => "nginx-access.log",
         "php" => "php-cgi.log",
         "mariadb" => "mariadb.log",
+        "postgres" => "postgres.log",
         "redis" => "redis.log",
         "mailpit" => "mailpit.log",
         _ => "devdock.log",

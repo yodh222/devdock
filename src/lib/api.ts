@@ -48,6 +48,25 @@ export const api = {
   getSites: () => invoke<SiteInfo[]>("get_sites"),
   toggleSiteSsl: (siteName: string, enable: boolean) =>
     invoke<SiteInfo[]>("toggle_site_ssl", { siteName, enable }),
+  linkExistingProject: (
+    path: string,
+    customDomain: string,
+    docRoot: string | null,
+    sslEnabled: boolean,
+    syncHosts: boolean
+  ) =>
+    invoke<SiteInfo[]>("link_existing_project", {
+      path,
+      customDomain,
+      docRoot,
+      sslEnabled,
+      syncHosts,
+    }),
+  unlinkProject: (domain: string) =>
+    invoke<SiteInfo[]>("unlink_project", { domain }),
+  openSiteUrl: (url: string) => invoke<void>("open_site_url", { url }),
+  openDbManager: (toolId: string) =>
+    invoke<string>("open_db_manager", { toolId }),
   syncVhostsAndHosts: () => invoke<string>("sync_vhosts_and_hosts"),
   getSslStatus: () => invoke<SslStatus>("get_ssl_status"),
   trustRootCa: () => invoke<string>("trust_root_ca"),
@@ -101,6 +120,10 @@ export const api = {
     return listen<DownloadProgressEvent>("download-progress", (e) =>
       handler(e.payload)
     );
+  },
+
+  onCatalogUpdated: (handler: (count: number) => void): Promise<UnlistenFn> => {
+    return listen<number>("catalog-updated", (e) => handler(e.payload));
   },
 };
 

@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "devdock"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -785,6 +785,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "time",
  "tokio",
  "winreg",
  "zip",

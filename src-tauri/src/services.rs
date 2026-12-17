@@ -1,6 +1,6 @@
 use crate::config::{
     AppConfig, active_tool_root, append_devdock_log, build_isolated_path, data_dir, etc_dir,
-    find_tool_executable, logs_dir,
+    find_tool_executable, logs_dir, tmp_dir,
 };
 use crate::state::{AppState, RunningProcess};
 use anyhow::{anyhow, Context, Result};
@@ -33,16 +33,19 @@ pub struct ServiceStatus {
 
 fn port_for_service(cfg: &AppConfig, service_id: &str) -> u16 {
     match service_id {
-        "nginx" | "apache" => cfg.ports.http,
+        "nginx" | "apache" | "caddy" => cfg.ports.http,
         "php" => cfg.ports.php_cgi,
         "mariadb" => cfg.ports.mariadb,
+        "postgres" => cfg.ports.postgres,
         "redis" => cfg.ports.redis,
         "mailpit" => cfg.ports.mailpit_http,
+        "adminer" => cfg.ports.adminer,
+        "phpmyadmin" => cfg.ports.phpmyadmin,
         _ => 0,
     }
 }
 
-fn is_port_open(port: u16) -> bool {
+pub fn is_port_open(port: u16) -> bool {
     if port == 0 {
         return false;
     }
@@ -57,7 +60,6 @@ pub async fn get_services_status(state: &AppState) -> Vec<ServiceStatus> {
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);
 
-    // Clean up exited tracked processes
     procs.retain(|_, rp| {
         if let Some(ref mut child) = rp.child {
             if let Ok(Some(_)) = child.try_wait() {
@@ -93,6 +95,12 @@ pub async fn get_services_status(state: &AppState) -> Vec<ServiceStatus> {
             None,
         ),
         (
+            "postgres",
+            "PostgreSQL",
+            "Advanced relational & vector database",
+            None,
+        ),
+        (
             "redis",
             "Redis",
             "In-memory cache & queue store",
@@ -119,7 +127,6 @@ pub async fn get_services_status(state: &AppState) -> Vec<ServiceStatus> {
                     .unwrap_or(0.0);
                 (true, Some(rp.pid), mem, rp.started_at.elapsed().as_secs())
             } else if installed && is_port_open(port) {
-                // External or detached worker (e.g. nginx master spawned worker)
                 (true, None, 0.0, 0)
             } else {
                 (false, None, 0.0, 0)
@@ -149,6 +156,11 @@ pub fn generate_nginx_config(cfg: &AppConfig) -> Result<PathBuf> {
     let log_dir = logs_dir();
     fs::create_dir_all(&log_dir)?;
 
+    let nginx_tmp = tmp_dir().join("nginx");
+    for sub in ["client_body", "proxy", "fastcgi", "uwsgi", "scgi"] {
+        fs::create_dir_all(nginx_tmp.join(sub))?;
+    }
+
     let mime_src = active_tool_root(cfg, "nginx")
         .map(|r| r.join("conf").join("mime.types"))
         .filter(|p| p.exists());
@@ -170,6 +182,11 @@ pub fn generate_nginx_config(cfg: &AppConfig) -> Result<PathBuf> {
     let acc_log = fwd(&log_dir.join("nginx-access.log"));
     let pid_file = fwd(&etc_dir().join("nginx").join("nginx.pid"));
     let mime_path = fwd(&mime_dest);
+    let body_tmp = fwd(&nginx_tmp.join("client_body"));
+    let proxy_tmp = fwd(&nginx_tmp.join("proxy"));
+    let fcgi_tmp = fwd(&nginx_tmp.join("fastcgi"));
+    let uwsgi_tmp = fwd(&nginx_tmp.join("uwsgi"));
+    let scgi_tmp = fwd(&nginx_tmp.join("scgi"));
 
     let conf = format!(
         r#"worker_processes  auto;
@@ -184,6 +201,13 @@ http {{
     include       "{mime_path}";
     default_type  application/octet-stream;
     access_log    "{acc_log}";
+
+    client_body_temp_path "{body_tmp}";
+    proxy_temp_path       "{proxy_tmp}";
+    fastcgi_temp_path     "{fcgi_tmp}";
+    uwsgi_temp_path       "{uwsgi_tmp}";
+    scgi_temp_path        "{scgi_tmp}";
+
     sendfile      on;
     keepalive_timeout  65;
     client_max_body_size 128M;
@@ -229,6 +253,11 @@ http {{
         pid_file = pid_file,
         mime_path = mime_path,
         acc_log = acc_log,
+        body_tmp = body_tmp,
+        proxy_tmp = proxy_tmp,
+        fcgi_tmp = fcgi_tmp,
+        uwsgi_tmp = uwsgi_tmp,
+        scgi_tmp = scgi_tmp,
         http_port = cfg.ports.http,
         www_root = www_root,
         php_port = cfg.ports.php_cgi,
@@ -306,7 +335,6 @@ fn open_log_file(name: &str) -> Result<Stdio> {
 pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
     let cfg = state.config.read().await.clone();
 
-    // Already running?
     {
         let procs = state.processes.read().await;
         if procs.contains_key(service_id) {
@@ -314,7 +342,7 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
         }
     }
 
-    let _port = port_for_service(&cfg, service_id);
+    let port = port_for_service(&cfg, service_id);
     let isolated_path = build_isolated_path(&cfg);
 
     let child = match service_id {
@@ -322,12 +350,17 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
             let exe = find_tool_executable(&cfg, "nginx", &["nginx.exe"])
                 .ok_or_else(|| anyhow!("Nginx is not installed. Install it in Runtimes first."))?;
             let root = active_tool_root(&cfg, "nginx").unwrap();
-            // Ensure vhosts are freshly generated before starting Nginx
             let _ = crate::vhosts::regenerate_vhosts(&cfg);
             let conf = generate_nginx_config(&cfg)?;
+            // Trailing slash on -p is critical for Nginx on Windows!
+            let mut prefix = root.to_string_lossy().replace('\\', "/");
+            if !prefix.ends_with('/') {
+                prefix.push('/');
+            }
+            let conf_fwd = conf.to_string_lossy().replace('\\', "/");
             let mut cmd = Command::new(&exe);
             cmd.current_dir(&root)
-                .args(["-p", &root.to_string_lossy(), "-c", &conf.to_string_lossy()])
+                .args(["-p", &prefix, "-c", &conf_fwd])
                 .env("PATH", &isolated_path)
                 .stdout(open_log_file("nginx-access.log")?)
                 .stderr(open_log_file("nginx-error.log")?);
@@ -396,6 +429,30 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
             }
             cmd.spawn().context("Failed to start MariaDB")?
         }
+        "postgres" => {
+            let exe = find_tool_executable(&cfg, "postgres", &["postgres.exe"])
+                .ok_or_else(|| anyhow!("PostgreSQL is not installed. Install it in Runtimes first."))?;
+            let root = active_tool_root(&cfg, "postgres").unwrap();
+            let pg_data = data_dir().join("postgres");
+            fs::create_dir_all(&pg_data)?;
+            let mut cmd = Command::new(&exe);
+            cmd.current_dir(&root)
+                .args([
+                    "-D",
+                    &pg_data.to_string_lossy(),
+                    "-p",
+                    &cfg.ports.postgres.to_string(),
+                ])
+                .env("PATH", &isolated_path)
+                .stdout(open_log_file("postgres.log")?)
+                .stderr(open_log_file("postgres.log")?);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            cmd.spawn().context("Failed to start PostgreSQL")?
+        }
         "redis" => {
             let exe = find_tool_executable(&cfg, "redis", &["redis-server.exe"])
                 .ok_or_else(|| anyhow!("Redis is not installed. Install it in Runtimes first."))?;
@@ -436,6 +493,62 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
             }
             cmd.spawn().context("Failed to start Mailpit")?
         }
+        "adminer" => {
+            let php_exe = find_tool_executable(&cfg, "php", &["php.exe"])
+                .ok_or_else(|| anyhow!("Adminer requires PHP. Install PHP in Runtimes first!"))?;
+            let adminer_root = active_tool_root(&cfg, "adminer")
+                .ok_or_else(|| anyhow!("Adminer is not installed. Install it in Runtimes first!"))?;
+            let php_root = active_tool_root(&cfg, "php").unwrap();
+            let ini = php_root.join("php.ini");
+            let mut cmd = Command::new(&php_exe);
+            cmd.current_dir(&adminer_root)
+                .args([
+                    "-S",
+                    &format!("127.0.0.1:{}", cfg.ports.adminer),
+                    "-t",
+                    &adminer_root.to_string_lossy(),
+                ]);
+            if ini.exists() {
+                cmd.args(["-c", &ini.to_string_lossy()]);
+            }
+            cmd.env("PATH", &isolated_path)
+                .stdout(open_log_file("devdock.log")?)
+                .stderr(open_log_file("devdock.log")?);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            cmd.spawn().context("Failed to start Adminer server")?
+        }
+        "phpmyadmin" => {
+            let php_exe = find_tool_executable(&cfg, "php", &["php.exe"])
+                .ok_or_else(|| anyhow!("phpMyAdmin requires PHP. Install PHP in Runtimes first!"))?;
+            let pma_root = active_tool_root(&cfg, "phpmyadmin")
+                .ok_or_else(|| anyhow!("phpMyAdmin is not installed. Install it in Runtimes first!"))?;
+            let php_root = active_tool_root(&cfg, "php").unwrap();
+            let ini = php_root.join("php.ini");
+            let mut cmd = Command::new(&php_exe);
+            cmd.current_dir(&pma_root)
+                .args([
+                    "-S",
+                    &format!("127.0.0.1:{}", cfg.ports.phpmyadmin),
+                    "-t",
+                    &pma_root.to_string_lossy(),
+                ]);
+            if ini.exists() {
+                cmd.args(["-c", &ini.to_string_lossy()]);
+            }
+            cmd.env("PATH", &isolated_path)
+                .stdout(open_log_file("devdock.log")?)
+                .stderr(open_log_file("devdock.log")?);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            cmd.spawn().context("Failed to start phpMyAdmin server")?
+        }
         _ => return Err(anyhow!("Unknown service: {}", service_id)),
     };
 
@@ -454,7 +567,7 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
 
     append_devdock_log(
         "INFO",
-        &format!("Started {} (PID {}, port {})", service_id, pid, _port),
+        &format!("Started {} (PID {}, port {})", service_id, pid, port),
     );
     Ok(())
 }
@@ -462,22 +575,20 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
 pub async fn stop_service(state: &AppState, service_id: &str) -> Result<()> {
     let cfg = state.config.read().await.clone();
 
-    // Special graceful stop for Nginx so worker processes also exit cleanly
     if service_id == "nginx" {
         if let (Some(exe), Some(root)) = (
             find_tool_executable(&cfg, "nginx", &["nginx.exe"]),
             active_tool_root(&cfg, "nginx"),
         ) {
             let conf = etc_dir().join("nginx").join("nginx.conf");
+            let mut prefix = root.to_string_lossy().replace('\\', "/");
+            if !prefix.ends_with('/') {
+                prefix.push('/');
+            }
+            let conf_fwd = conf.to_string_lossy().replace('\\', "/");
             let mut cmd = Command::new(exe);
-            cmd.current_dir(&root).args([
-                "-p",
-                &root.to_string_lossy(),
-                "-c",
-                &conf.to_string_lossy(),
-                "-s",
-                "quit",
-            ]);
+            cmd.current_dir(&root)
+                .args(["-p", &prefix, "-c", &conf_fwd, "-s", "quit"]);
             #[cfg(target_os = "windows")]
             {
                 use std::os::windows::process::CommandExt;
@@ -497,7 +608,6 @@ pub async fn stop_service(state: &AppState, service_id: &str) -> Result<()> {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // Kill process tree on Windows to ensure child workers (e.g. nginx workers / php-cgi children) exit
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
@@ -508,7 +618,6 @@ pub async fn stop_service(state: &AppState, service_id: &str) -> Result<()> {
         }
     }
 
-    // Fallback: if nginx workers lingered without tracked pid
     if service_id == "nginx" {
         #[cfg(target_os = "windows")]
         {
@@ -534,8 +643,8 @@ pub async fn start_all(state: &AppState) -> Result<Vec<String>> {
     let cfg = state.config.read().await.clone();
     let mut started = Vec::new();
     let mut order = vec![cfg.active_web_server.clone()];
-    for s in ["php", "mariadb", "redis", "mailpit"] {
-        if cfg.enabled_services.contains(&s.to_string()) {
+    for s in ["php", "mariadb", "postgres", "redis", "mailpit"] {
+        if cfg.enabled_services.contains(&s.to_string()) || cfg.active_versions.contains_key(s) {
             order.push(s.to_string());
         }
     }
@@ -558,6 +667,26 @@ pub async fn stop_all(state: &AppState) -> Result<()> {
     };
     for id in ids {
         let _ = stop_service(state, &id).await;
+    }
+    Ok(())
+}
+
+/// Ensures Nginx + PHP are running before opening a local site URL so browser never hangs.
+pub async fn ensure_web_stack_running(state: &AppState) -> Result<()> {
+    let cfg = state.config.read().await.clone();
+    let web = cfg.active_web_server.clone();
+    let mut started_any = false;
+
+    if cfg.active_versions.contains_key(&web) && !is_port_open(cfg.ports.http) {
+        start_service(state, &web).await?;
+        started_any = true;
+    }
+    if cfg.active_versions.contains_key("php") && !is_port_open(cfg.ports.php_cgi) {
+        start_service(state, "php").await?;
+        started_any = true;
+    }
+    if started_any {
+        tokio::time::sleep(Duration::from_millis(350)).await;
     }
     Ok(())
 }

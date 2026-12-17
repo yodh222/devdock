@@ -1,10 +1,12 @@
 import {
   ArrowUpRight,
+  Database,
   Download,
   ExternalLink,
   FolderOpen,
   FolderPlus,
   Globe,
+  Link2,
   Mail,
   Play,
   RefreshCw,
@@ -38,6 +40,9 @@ interface OverviewPageProps {
   onInstallRecommended: (toolId: string) => void;
   onQuickInstallStarterStack: () => void;
   onOpenTerminal: () => void;
+  onOpenDbManager: () => void;
+  onOpenLinkProject: () => void;
+  onOpenSiteUrl: (url: string) => void;
   onOpenExternal: (target: string) => void;
   onSyncHosts: () => void;
   onOpenQuickCreate: () => void;
@@ -58,6 +63,9 @@ export function OverviewPage({
   onInstallRecommended,
   onQuickInstallStarterStack,
   onOpenTerminal,
+  onOpenDbManager,
+  onOpenLinkProject,
+  onOpenSiteUrl,
   onOpenExternal,
   onSyncHosts,
   onOpenQuickCreate,
@@ -105,6 +113,13 @@ export function OverviewPage({
               {updatesAvailable.length > 1 ? "s" : ""} Available
             </button>
           )}
+          <button
+            onClick={onOpenLinkProject}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 transition cursor-pointer"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            Open Project
+          </button>
           <button
             onClick={onOpenQuickCreate}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 hover:opacity-90 transition cursor-pointer"
@@ -358,7 +373,20 @@ export function OverviewPage({
         <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3">
           Quick Actions
         </h2>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
+          <button
+            onClick={onOpenDbManager}
+            className="p-3 rounded-xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800/90 hover:border-purple-500/50 text-left transition cursor-pointer"
+          >
+            <Database className="w-4 h-4 text-purple-400 mb-2" />
+            <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+              Database (DBMS)
+            </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              Adminer / phpMyAdmin
+            </div>
+          </button>
+
           <button
             onClick={onOpenTerminal}
             className="p-3 rounded-xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800/90 hover:border-emerald-500/50 text-left transition group cursor-pointer"
@@ -368,7 +396,7 @@ export function OverviewPage({
               Dev Terminal
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5">
-              Isolated PHP / Node PATH
+              Live Shim PATH
             </div>
           </button>
 
@@ -393,9 +421,9 @@ export function OverviewPage({
                 `http://127.0.0.1:${config?.ports.mailpitHttp ?? 8025}`
               )
             }
-            className="p-3 rounded-xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800/90 hover:border-purple-500/50 text-left transition cursor-pointer"
+            className="p-3 rounded-xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800/90 hover:border-pink-500/50 text-left transition cursor-pointer"
           >
-            <Mail className="w-4 h-4 text-purple-400 mb-2" />
+            <Mail className="w-4 h-4 text-pink-400 mb-2" />
             <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
               Mailpit Inbox
             </div>
@@ -413,7 +441,7 @@ export function OverviewPage({
               Sync Hosts & VHosts
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5">
-              Update *.{config?.domainSuffix ?? "test"} domains
+              Update *.{config?.domainSuffix ?? "test"}
             </div>
           </button>
         </div>
@@ -455,8 +483,8 @@ export function OverviewPage({
                   </div>
                 </div>
                 <button
-                  onClick={() => onOpenExternal(site.url)}
-                  title={`Open ${site.url}`}
+                  onClick={() => onOpenSiteUrl(site.url)}
+                  title={`Open ${site.url} (auto-starts web server)`}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-500 hover:bg-emerald-500/10 transition cursor-pointer shrink-0"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />

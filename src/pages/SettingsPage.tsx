@@ -220,7 +220,10 @@ export function SettingsPage({
               ["https", "HTTPS"],
               ["phpCgi", "PHP-CGI"],
               ["mariadb", "MariaDB"],
+              ["postgres", "PostgreSQL"],
               ["redis", "Redis"],
+              ["adminer", "Adminer UI"],
+              ["phpmyadmin", "phpMyAdmin"],
               ["mailpitHttp", "Mailpit UI"],
               ["mailpitSmtp", "Mailpit SMTP"],
             ] as const

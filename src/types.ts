@@ -13,9 +13,20 @@ export interface ServicePorts {
   https: number;
   phpCgi: number;
   mariadb: number;
+  postgres: number;
   redis: number;
   mailpitHttp: number;
   mailpitSmtp: number;
+  adminer: number;
+  phpmyadmin: number;
+}
+
+export interface LinkedSite {
+  name: string;
+  domain: string;
+  path: string;
+  docRoot: string | null;
+  sslEnabled: boolean;
 }
 
 export interface AppConfig {
@@ -32,6 +43,7 @@ export interface AppConfig {
   enabledServices: string[];
   customDocRoots: Record<string, string>;
   sslDisabledSites: string[];
+  linkedSites?: LinkedSite[];
 }
 
 export interface RuntimeRelease {
@@ -91,6 +103,7 @@ export interface SiteInfo {
   sslEnabled: boolean;
   certReady: boolean;
   hostsSynced: boolean;
+  isLinked: boolean;
 }
 
 export interface SslStatus {

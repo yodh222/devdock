@@ -11,9 +11,25 @@ pub struct ServicePorts {
     pub https: u16,
     pub php_cgi: u16,
     pub mariadb: u16,
+    #[serde(default = "default_postgres_port")]
+    pub postgres: u16,
     pub redis: u16,
     pub mailpit_http: u16,
     pub mailpit_smtp: u16,
+    #[serde(default = "default_adminer_port")]
+    pub adminer: u16,
+    #[serde(default = "default_phpmyadmin_port")]
+    pub phpmyadmin: u16,
+}
+
+fn default_postgres_port() -> u16 {
+    5432
+}
+fn default_adminer_port() -> u16 {
+    8088
+}
+fn default_phpmyadmin_port() -> u16 {
+    8089
 }
 
 impl Default for ServicePorts {
@@ -23,11 +39,24 @@ impl Default for ServicePorts {
             https: 443,
             php_cgi: 9000,
             mariadb: 3306,
+            postgres: 5432,
             redis: 6379,
             mailpit_http: 8025,
             mailpit_smtp: 1025,
+            adminer: 8088,
+            phpmyadmin: 8089,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedSite {
+    pub name: String,
+    pub domain: String,
+    pub path: String,
+    pub doc_root: Option<String>,
+    pub ssl_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +75,8 @@ pub struct AppConfig {
     pub enabled_services: Vec<String>,
     pub custom_doc_roots: HashMap<String, String>,
     pub ssl_disabled_sites: Vec<String>,
+    #[serde(default)]
+    pub linked_sites: Vec<LinkedSite>,
 }
 
 impl Default for AppConfig {
@@ -71,6 +102,7 @@ impl Default for AppConfig {
             ],
             custom_doc_roots: HashMap::new(),
             ssl_disabled_sites: Vec::new(),
+            linked_sites: Vec::new(),
         }
     }
 }
@@ -129,10 +161,12 @@ pub fn ensure_directories(cfg: &AppConfig) -> Result<()> {
         etc_dir().join("redis"),
         data_dir(),
         data_dir().join("mariadb"),
+        data_dir().join("postgres"),
         data_dir().join("redis"),
         certs_dir(),
         logs_dir(),
         tmp_dir(),
+        tmp_dir().join("nginx"),
         app_data_dir().join("shims"),
         PathBuf::from(&cfg.projects_dir),
     ];
@@ -254,7 +288,25 @@ pub fn compare_versions_desc(a: &str, b: &str) -> std::cmp::Ordering {
 
 pub fn sync_installed_active_versions(cfg: &mut AppConfig) {
     let tools = [
-        "python", "php", "nginx", "apache", "mariadb", "redis", "node", "mailpit", "composer",
+        "python",
+        "php",
+        "nginx",
+        "apache",
+        "caddy",
+        "mariadb",
+        "postgres",
+        "redis",
+        "sqlite",
+        "node",
+        "bun",
+        "go",
+        "deno",
+        "mailpit",
+        "composer",
+        "uv",
+        "adminer",
+        "phpmyadmin",
+        "heidisql",
     ];
     for tool in tools {
         let installed = list_installed_versions(tool);
@@ -321,7 +373,8 @@ pub fn find_tool_executable(cfg: &AppConfig, tool_id: &str, exe_names: &[&str]) 
 pub fn active_path_entries(cfg: &AppConfig) -> Vec<PathBuf> {
     let mut entries = Vec::new();
     let tool_order = [
-        "python", "php", "composer", "node", "mariadb", "nginx", "apache", "redis", "mailpit",
+        "python", "uv", "php", "composer", "node", "bun", "go", "deno", "mariadb", "postgres",
+        "sqlite", "nginx", "apache", "caddy", "redis", "mailpit", "heidisql",
     ];
     for tool in tool_order {
         if let Some(root) = active_tool_root(cfg, tool) {
