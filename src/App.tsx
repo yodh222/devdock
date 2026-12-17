@@ -1,0 +1,561 @@
+import { useCallback, useEffect, useState } from "react";
+import { CommandPalette } from "./components/CommandPalette";
+import { QuickCreateModal } from "./components/QuickCreateModal";
+import { Sidebar } from "./components/Sidebar";
+import { StatusBar } from "./components/StatusBar";
+import { ToastStack } from "./components/ToastStack";
+import { api } from "./lib/api";
+import { DoctorPage } from "./pages/DoctorPage";
+import { LogsPage } from "./pages/LogsPage";
+import { OverviewPage } from "./pages/OverviewPage";
+import { PhpPage } from "./pages/PhpPage";
+import { RuntimesPage } from "./pages/RuntimesPage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { SitesPage } from "./pages/SitesPage";
+import type {
+  AppConfig,
+  DownloadProgressEvent,
+  NavTab,
+  PortEntry,
+  RuntimeToolView,
+  ServiceStatus,
+  SiteInfo,
+  SslStatus,
+  SystemTelemetry,
+  ToastItem,
+} from "./types";
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>("overview");
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [appDataPath, setAppDataPath] = useState("");
+  const [services, setServices] = useState<ServiceStatus[]>([]);
+  const [runtimes, setRuntimes] = useState<RuntimeToolView[]>([]);
+  const [sites, setSites] = useState<SiteInfo[]>([]);
+  const [sslStatus, setSslStatus] = useState<SslStatus | null>(null);
+  const [ports, setPorts] = useState<PortEntry[]>([]);
+  const [telemetry, setTelemetry] = useState<SystemTelemetry | null>(null);
+  const [downloads, setDownloads] = useState<Record<string, DownloadProgressEvent>>({});
+
+  const [busyAll, setBusyAll] = useState(false);
+  const [busyService, setBusyService] = useState<string | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [syncingHosts, setSyncingHosts] = useState(false);
+  const [scanningPorts, setScanningPorts] = useState(false);
+
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const notify = useCallback(
+    (type: ToastItem["type"], title: string, detail?: string) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [...prev.slice(-3), { id, type, title, detail }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4500);
+    },
+    []
+  );
+
+  const refreshCore = useCallback(async () => {
+    try {
+      const [cfg, svcs, rts, siteList, ssl] = await Promise.all([
+        api.getConfig(),
+        api.getServicesStatus(),
+        api.getRuntimes(),
+        api.getSites(),
+        api.getSslStatus(),
+      ]);
+      setConfig(cfg);
+      setServices(svcs);
+      setRuntimes(rts);
+      setSites(siteList);
+      setSslStatus(ssl);
+    } catch (e) {
+      console.error("Failed to refresh DevDock state:", e);
+    }
+  }, []);
+
+  const refreshPorts = useCallback(async () => {
+    setScanningPorts(true);
+    try {
+      const list = await api.scanPorts();
+      setPorts(list);
+    } finally {
+      setScanningPorts(false);
+    }
+  }, []);
+
+  const refreshTelemetry = useCallback(async () => {
+    try {
+      const tel = await api.getSystemTelemetry();
+      setTelemetry(tel);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Theme sync
+  useEffect(() => {
+    const isDark = (config?.theme ?? "dark") === "dark";
+    document.documentElement.classList.toggle("dark", isDark);
+  }, [config?.theme]);
+
+  // Initial load + periodic polling
+  useEffect(() => {
+    void refreshCore();
+    void refreshPorts();
+    void refreshTelemetry();
+    void api.getAppDataPath().then(setAppDataPath).catch(() => {});
+
+    const svcInterval = setInterval(() => {
+      void api.getServicesStatus().then(setServices).catch(() => {});
+    }, 3000);
+
+    const telInterval = setInterval(() => {
+      void refreshTelemetry();
+    }, 6000);
+
+    return () => {
+      clearInterval(svcInterval);
+      clearInterval(telInterval);
+    };
+  }, [refreshCore, refreshPorts, refreshTelemetry]);
+
+  // Listen to real-time Rust download progress events
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void api
+      .onDownloadProgress((ev) => {
+        const key = `${ev.toolId}:${ev.version}`;
+        setDownloads((prev) => ({ ...prev, [key]: ev }));
+        if (ev.stage === "done") {
+          notify("success", `Installed ${ev.toolId} ${ev.version}`, ev.message);
+          void refreshCore();
+          setTimeout(() => {
+            setDownloads((prev) => {
+              const copy = { ...prev };
+              delete copy[key];
+              return copy;
+            });
+          }, 1200);
+        } else if (ev.stage === "error") {
+          notify("error", `Failed installing ${ev.toolId}`, ev.message);
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      unlisten?.();
+    };
+  }, [notify, refreshCore]);
+
+  // Global Ctrl+K shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Actions
+  const handleStartAll = async () => {
+    setBusyAll(true);
+    try {
+      const started = await api.startAllServices();
+      await refreshCore();
+      await refreshPorts();
+      if (started.length === 0) {
+        notify(
+          "info",
+          "No services installed yet",
+          "Install Nginx, PHP, or MariaDB in Runtimes first."
+        );
+      } else {
+        notify("success", "Services started", `Running: ${started.join(", ")}`);
+      }
+    } catch (e) {
+      notify("error", "Start All failed", String(e));
+    } finally {
+      setBusyAll(false);
+    }
+  };
+
+  const handleStopAll = async () => {
+    setBusyAll(true);
+    try {
+      await api.stopAllServices();
+      await refreshCore();
+      await refreshPorts();
+      notify("info", "All services stopped");
+    } catch (e) {
+      notify("error", "Stop All failed", String(e));
+    } finally {
+      setBusyAll(false);
+    }
+  };
+
+  const handleStartService = async (id: string) => {
+    setBusyService(id);
+    try {
+      await api.startService(id);
+      await refreshCore();
+      await refreshPorts();
+      notify("success", `Started ${id}`);
+    } catch (e) {
+      notify("error", `Could not start ${id}`, String(e));
+    } finally {
+      setBusyService(null);
+    }
+  };
+
+  const handleStopService = async (id: string) => {
+    setBusyService(id);
+    try {
+      await api.stopService(id);
+      await refreshCore();
+      await refreshPorts();
+      notify("info", `Stopped ${id}`);
+    } catch (e) {
+      notify("error", `Could not stop ${id}`, String(e));
+    } finally {
+      setBusyService(null);
+    }
+  };
+
+  const handleRestartService = async (id: string) => {
+    setBusyService(id);
+    try {
+      await api.restartService(id);
+      await refreshCore();
+      notify("success", `Restarted ${id}`);
+    } catch (e) {
+      notify("error", `Could not restart ${id}`, String(e));
+    } finally {
+      setBusyService(null);
+    }
+  };
+
+  const handleInstallRuntime = async (toolId: string, version: string) => {
+    try {
+      await api.installRuntime(toolId, version);
+      await refreshCore();
+    } catch (e) {
+      notify("error", `Install ${toolId} ${version} failed`, String(e));
+    }
+  };
+
+  const handleInstallRecommended = (toolId: string) => {
+    const tool = runtimes.find((r) => r.id === toolId);
+    const rel = tool?.releases.find((r) => r.recommended) ?? tool?.releases[0];
+    if (rel) {
+      void handleInstallRuntime(toolId, rel.version);
+    }
+  };
+
+  const handleQuickInstallStarterStack = async () => {
+    notify(
+      "info",
+      "Installing Starter Stack",
+      "Downloading Nginx, PHP, Composer, and Mailpit..."
+    );
+    const stack = ["nginx", "php", "composer", "mailpit"];
+    for (const id of stack) {
+      const tool = runtimes.find((r) => r.id === id);
+      if (tool && tool.installedVersions.length === 0 && tool.releases[0]) {
+        try {
+          await api.installRuntime(id, tool.releases[0].version);
+        } catch (e) {
+          notify("error", `Failed installing ${id}`, String(e));
+        }
+      }
+    }
+    await refreshCore();
+  };
+
+  const handleSwitchVersion = async (toolId: string, version: string) => {
+    try {
+      await api.switchRuntimeVersion(toolId, version);
+      await refreshCore();
+      notify("success", `Switched ${toolId} to v${version}`);
+    } catch (e) {
+      notify("error", `Switch failed`, String(e));
+    }
+  };
+
+  const handleUninstallRuntime = async (toolId: string, version: string) => {
+    try {
+      await api.uninstallRuntime(toolId, version);
+      await refreshCore();
+      notify("info", `Removed ${toolId} v${version}`);
+    } catch (e) {
+      notify("error", `Uninstall failed`, String(e));
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdates(true);
+    try {
+      const found = await api.checkRuntimeUpdates();
+      await refreshCore();
+      notify(
+        "success",
+        "Upstream check complete",
+        found.length > 0
+          ? `Discovered: ${found.join(", ")}`
+          : "Catalog is already up to date."
+      );
+    } catch (e) {
+      notify("error", "Update check failed", String(e));
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleSyncHosts = async () => {
+    setSyncingHosts(true);
+    try {
+      const msg = await api.syncVhostsAndHosts();
+      await refreshCore();
+      notify("success", "Virtual Hosts Synced", msg);
+    } catch (e) {
+      notify("error", "Hosts sync failed", String(e));
+    } finally {
+      setSyncingHosts(false);
+    }
+  };
+
+  const handleTrustCa = async () => {
+    try {
+      const msg = await api.trustRootCa();
+      await refreshCore();
+      notify("success", "Root CA Trusted", msg);
+    } catch (e) {
+      notify("error", "Could not trust Root CA", String(e));
+    }
+  };
+
+  const handleToggleSiteSsl = async (siteName: string, enable: boolean) => {
+    try {
+      const updated = await api.toggleSiteSsl(siteName, enable);
+      setSites(updated);
+      notify(
+        "success",
+        `${enable ? "Enabled" : "Disabled"} SSL for ${siteName}`
+      );
+    } catch (e) {
+      notify("error", "SSL toggle failed", String(e));
+    }
+  };
+
+  const handleKillPid = async (pid: number, processName: string) => {
+    try {
+      const msg = await api.killPortProcess(pid);
+      notify("success", `Stopped ${processName}`, msg);
+      await refreshPorts();
+    } catch (e) {
+      notify("error", `Could not kill PID ${pid}`, String(e));
+    }
+  };
+
+  const handleSaveConfig = async (next: AppConfig) => {
+    try {
+      const saved = await api.updateConfig(next);
+      setConfig(saved);
+      await refreshCore();
+      notify("success", "Settings saved");
+    } catch (e) {
+      notify("error", "Failed to save settings", String(e));
+    }
+  };
+
+  const handleSyncPath = async (enable: boolean) => {
+    try {
+      const msg = await api.syncWindowsPath(enable);
+      await refreshTelemetry();
+      notify("success", enable ? "Windows PATH Updated" : "Windows PATH Cleaned", msg);
+    } catch (e) {
+      notify("error", "PATH update failed", String(e));
+    }
+  };
+
+  const handleQuickCreate = async (name: string, template: string) => {
+    try {
+      const msg = await api.quickCreateProject(name, template);
+      await refreshCore();
+      notify("success", "Project Created", msg);
+    } catch (e) {
+      notify("error", "Project creation failed", String(e));
+      throw e;
+    }
+  };
+
+  const runningCount = services.filter((s) => s.running).length;
+  const installedServiceCount = services.filter((s) => s.installed).length;
+  const updatesCount = runtimes.filter((r) => r.updateAvailable).length;
+  const conflictsCount = ports.filter(
+    (p) => p.conflictsWith && !p.isDevdockManaged
+  ).length;
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-slate-100 dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 overflow-hidden">
+      <div className="flex-1 flex min-h-0">
+        <Sidebar
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          runningCount={runningCount}
+          installedServiceCount={installedServiceCount}
+          updatesCount={updatesCount}
+          conflictsCount={conflictsCount}
+          busyAll={busyAll}
+          onStartAll={handleStartAll}
+          onStopAll={handleStopAll}
+          onOpenTerminal={() => void api.openDevTerminal().catch((e) => notify("error", "Terminal error", String(e)))}
+          onOpenProjectsDir={() =>
+            config &&
+            void api.openExternal(config.projectsDir).catch((e) => notify("error", "Cannot open folder", String(e)))
+          }
+          onOpenCommandPalette={() => setCmdOpen(true)}
+        />
+
+        <main className="flex-1 overflow-y-auto px-7 py-6">
+          <div className="max-w-6xl mx-auto">
+            {activeTab === "overview" && (
+              <OverviewPage
+                config={config}
+                services={services}
+                runtimes={runtimes}
+                sites={sites}
+                downloads={downloads}
+                busyService={busyService}
+                onStartService={handleStartService}
+                onStopService={handleStopService}
+                onRestartService={handleRestartService}
+                onSwitchVersion={handleSwitchVersion}
+                onInstallRecommended={handleInstallRecommended}
+                onQuickInstallStarterStack={handleQuickInstallStarterStack}
+                onOpenTerminal={() => void api.openDevTerminal()}
+                onOpenExternal={(t) => void api.openExternal(t)}
+                onSyncHosts={handleSyncHosts}
+                onOpenQuickCreate={() => setCreateOpen(true)}
+                onNavigate={setActiveTab}
+              />
+            )}
+
+            {activeTab === "runtimes" && (
+              <RuntimesPage
+                runtimes={runtimes}
+                downloads={downloads}
+                checkingUpdates={checkingUpdates}
+                onCheckUpdates={handleCheckUpdates}
+                onInstall={handleInstallRuntime}
+                onSwitch={handleSwitchVersion}
+                onUninstall={handleUninstallRuntime}
+                onOpenExternal={(u) => void api.openExternal(u)}
+              />
+            )}
+
+            {activeTab === "sites" && (
+              <SitesPage
+                sites={sites}
+                sslStatus={sslStatus}
+                projectsDir={config?.projectsDir ?? ""}
+                domainSuffix={config?.domainSuffix ?? "test"}
+                syncingHosts={syncingHosts}
+                onSyncHosts={handleSyncHosts}
+                onTrustCa={handleTrustCa}
+                onToggleSiteSsl={handleToggleSiteSsl}
+                onOpenQuickCreate={() => setCreateOpen(true)}
+                onOpenExternal={(t) => void api.openExternal(t)}
+                onOpenVscode={(p) =>
+                  void api
+                    .openInVscode(p)
+                    .catch((e) => notify("error", "VS Code not found", String(e)))
+                }
+                onOpenTerminal={(dir) => void api.openDevTerminal(dir)}
+              />
+            )}
+
+            {activeTab === "php" && (
+              <PhpPage
+                phpRuntime={runtimes.find((r) => r.id === "php")}
+                onSwitchPhp={(v) => void handleSwitchVersion("php", v)}
+                onInstallPhp={() => handleInstallRecommended("php")}
+                onOpenExternal={(p) => void api.openExternal(p)}
+                onNotify={notify}
+              />
+            )}
+
+            {activeTab === "doctor" && (
+              <DoctorPage
+                ports={ports}
+                scanning={scanningPorts}
+                onRefresh={refreshPorts}
+                onKillPid={handleKillPid}
+                onNavigate={setActiveTab}
+              />
+            )}
+
+            {activeTab === "logs" && <LogsPage onNotify={notify} />}
+
+            {activeTab === "settings" && config && (
+              <SettingsPage
+                config={config}
+                appDataPath={appDataPath}
+                telemetry={telemetry}
+                sslStatus={sslStatus}
+                onSaveConfig={handleSaveConfig}
+                onSyncPath={handleSyncPath}
+                onTrustCa={handleTrustCa}
+                onOpenExternal={(p) => void api.openExternal(p)}
+              />
+            )}
+          </div>
+        </main>
+      </div>
+
+      <StatusBar
+        config={config}
+        telemetry={telemetry}
+        sslStatus={sslStatus}
+        runningCount={runningCount}
+        onNavigate={setActiveTab}
+      />
+
+      <CommandPalette
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        onNavigate={setActiveTab}
+        onStartAll={handleStartAll}
+        onStopAll={handleStopAll}
+        onCheckUpdates={handleCheckUpdates}
+        onOpenTerminal={() => void api.openDevTerminal()}
+        onSyncHosts={handleSyncHosts}
+        onTrustCa={handleTrustCa}
+        onOpenQuickCreate={() => setCreateOpen(true)}
+      />
+
+      <QuickCreateModal
+        open={createOpen}
+        domainSuffix={config?.domainSuffix ?? "test"}
+        onClose={() => setCreateOpen(false)}
+        onCreate={handleQuickCreate}
+      />
+
+      <ToastStack
+        toasts={toasts}
+        onDismiss={(id) =>
+          setToasts((prev) => prev.filter((t) => t.id !== id))
+        }
+      />
+    </div>
+  );
+}

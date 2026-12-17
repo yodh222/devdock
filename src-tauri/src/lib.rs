@@ -1,0 +1,432 @@
+mod catalog;
+mod config;
+mod doctor;
+mod downloader;
+mod logs;
+mod services;
+mod state;
+mod tools;
+mod tray;
+mod vhosts;
+
+use catalog::{RuntimeToolView, build_runtime_views, refresh_catalog_from_upstream};
+use config::{AppConfig, app_data_dir, append_devdock_log, ensure_directories, save_config};
+use doctor::{PhpExtension, PhpIniSettings, PortEntry, SystemTelemetry};
+use logs::LogFileInfo;
+use services::ServiceStatus;
+use state::AppState;
+use std::collections::HashSet;
+use tauri::{AppHandle, Manager, State, WindowEvent};
+use vhosts::{SiteInfo, SslStatus};
+
+#[tauri::command]
+async fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
+    Ok(state.config.read().await.clone())
+}
+
+#[tauri::command]
+async fn get_app_data_path() -> Result<String, String> {
+    Ok(app_data_dir().to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn update_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
+    ensure_directories(&config).map_err(|e| e.to_string())?;
+    save_config(&config).map_err(|e| e.to_string())?;
+    {
+        let mut cfg = state.config.write().await;
+        *cfg = config.clone();
+    }
+    let _ = vhosts::regenerate_vhosts(&config);
+    append_devdock_log("INFO", "Configuration updated");
+    Ok(config)
+}
+
+#[tauri::command]
+async fn get_runtimes(state: State<'_, AppState>) -> Result<Vec<RuntimeToolView>, String> {
+    let cfg = state.config.read().await.clone();
+    let cat = state.catalog.read().await.clone();
+    Ok(build_runtime_views(&cat, &cfg))
+}
+
+#[tauri::command]
+async fn check_runtime_updates(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let mut cat = state.catalog.write().await;
+    let found = refresh_catalog_from_upstream(&mut cat).await;
+    append_devdock_log(
+        "INFO",
+        &format!("Checked upstream updates ({} new versions discovered)", found.len()),
+    );
+    Ok(found)
+}
+
+#[tauri::command]
+async fn install_runtime(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tool_id: String,
+    version: String,
+) -> Result<(), String> {
+    let release = {
+        let cat = state.catalog.read().await;
+        cat.iter()
+            .find(|t| t.id == tool_id)
+            .and_then(|t| t.releases.iter().find(|r| r.version == version))
+            .cloned()
+            .ok_or_else(|| format!("Release {} {} not found in catalog", tool_id, version))?
+    };
+
+    downloader::install_runtime(app, &state, tool_id, release)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn switch_runtime_version(
+    state: State<'_, AppState>,
+    tool_id: String,
+    version: String,
+) -> Result<AppConfig, String> {
+    let was_running = {
+        let procs = state.processes.read().await;
+        procs.contains_key(&tool_id)
+    };
+    if was_running {
+        let _ = services::stop_service(&state, &tool_id).await;
+    }
+
+    let updated = {
+        let mut cfg = state.config.write().await;
+        cfg.active_versions.insert(tool_id.clone(), version.clone());
+        save_config(&cfg).map_err(|e| e.to_string())?;
+        cfg.clone()
+    };
+
+    if was_running {
+        let _ = services::start_service(&state, &tool_id).await;
+    }
+
+    append_devdock_log("INFO", &format!("Switched {} to version {}", tool_id, version));
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn uninstall_runtime(
+    state: State<'_, AppState>,
+    tool_id: String,
+    version: String,
+) -> Result<(), String> {
+    let is_active = {
+        let cfg = state.config.read().await;
+        cfg.active_versions.get(&tool_id).map(|v| v == &version).unwrap_or(false)
+    };
+    if is_active {
+        let _ = services::stop_service(&state, &tool_id).await;
+    }
+    downloader::uninstall_runtime(&state, &tool_id, &version)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_services_status(state: State<'_, AppState>) -> Result<Vec<ServiceStatus>, String> {
+    Ok(services::get_services_status(&state).await)
+}
+
+#[tauri::command]
+async fn start_service(state: State<'_, AppState>, service_id: String) -> Result<(), String> {
+    services::start_service(&state, &service_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stop_service(state: State<'_, AppState>, service_id: String) -> Result<(), String> {
+    services::stop_service(&state, &service_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn restart_service(state: State<'_, AppState>, service_id: String) -> Result<(), String> {
+    services::restart_service(&state, &service_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn start_all_services(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    services::start_all(&state)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stop_all_services(state: State<'_, AppState>) -> Result<(), String> {
+    services::stop_all(&state).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_sites(state: State<'_, AppState>) -> Result<Vec<SiteInfo>, String> {
+    let cfg = state.config.read().await.clone();
+    Ok(vhosts::discover_sites(&cfg))
+}
+
+#[tauri::command]
+async fn toggle_site_ssl(
+    state: State<'_, AppState>,
+    site_name: String,
+    enable: bool,
+) -> Result<Vec<SiteInfo>, String> {
+    let cfg = {
+        let mut cfg = state.config.write().await;
+        if enable {
+            cfg.ssl_disabled_sites.retain(|s| s != &site_name);
+        } else if !cfg.ssl_disabled_sites.contains(&site_name) {
+            cfg.ssl_disabled_sites.push(site_name.clone());
+        }
+        save_config(&cfg).map_err(|e| e.to_string())?;
+        cfg.clone()
+    };
+
+    let _ = vhosts::regenerate_vhosts(&cfg);
+    // Reload nginx if running
+    let nginx_running = state.processes.read().await.contains_key("nginx");
+    if nginx_running {
+        let _ = services::restart_service(&state, "nginx").await;
+    }
+    Ok(vhosts::discover_sites(&cfg))
+}
+
+#[tauri::command]
+async fn sync_vhosts_and_hosts(state: State<'_, AppState>) -> Result<String, String> {
+    let cfg = state.config.read().await.clone();
+    vhosts::regenerate_vhosts(&cfg).map_err(|e| e.to_string())?;
+    let msg = vhosts::sync_windows_hosts(&cfg).map_err(|e| e.to_string())?;
+    let nginx_running = state.processes.read().await.contains_key("nginx");
+    if nginx_running {
+        let _ = services::restart_service(&state, "nginx").await;
+    }
+    Ok(msg)
+}
+
+#[tauri::command]
+async fn get_ssl_status() -> Result<SslStatus, String> {
+    Ok(vhosts::get_ssl_status())
+}
+
+#[tauri::command]
+async fn trust_root_ca() -> Result<String, String> {
+    vhosts::trust_root_ca().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn scan_ports(state: State<'_, AppState>) -> Result<Vec<PortEntry>, String> {
+    let cfg = state.config.read().await.clone();
+    let pids: HashSet<u32> = state
+        .processes
+        .read()
+        .await
+        .values()
+        .map(|p| p.pid)
+        .collect();
+    tokio::task::spawn_blocking(move || doctor::scan_ports(&cfg, &pids))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn kill_port_process(pid: u32) -> Result<String, String> {
+    doctor::kill_process_by_pid(pid).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_system_telemetry(state: State<'_, AppState>) -> Result<SystemTelemetry, String> {
+    let cfg = state.config.read().await.clone();
+    tokio::task::spawn_blocking(move || doctor::get_system_telemetry(&cfg))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_windows_path(state: State<'_, AppState>, enable: bool) -> Result<String, String> {
+    let cfg = state.config.read().await.clone();
+    tokio::task::spawn_blocking(move || doctor::sync_windows_user_path(&cfg, enable))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_php_extensions(state: State<'_, AppState>) -> Result<Vec<PhpExtension>, String> {
+    let cfg = state.config.read().await.clone();
+    doctor::list_php_extensions(&cfg).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn toggle_php_extension(
+    state: State<'_, AppState>,
+    ext_name: String,
+    enable: bool,
+) -> Result<(), String> {
+    let cfg = state.config.read().await.clone();
+    doctor::toggle_php_extension(&cfg, &ext_name, enable).map_err(|e| e.to_string())?;
+    let php_running = state.processes.read().await.contains_key("php");
+    if php_running {
+        let _ = services::restart_service(&state, "php").await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_php_ini_settings(state: State<'_, AppState>) -> Result<PhpIniSettings, String> {
+    let cfg = state.config.read().await.clone();
+    doctor::read_php_ini_settings(&cfg).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_php_ini_settings(
+    state: State<'_, AppState>,
+    settings: PhpIniSettings,
+) -> Result<(), String> {
+    let cfg = state.config.read().await.clone();
+    doctor::update_php_ini_settings(&cfg, settings).map_err(|e| e.to_string())?;
+    let php_running = state.processes.read().await.contains_key("php");
+    if php_running {
+        let _ = services::restart_service(&state, "php").await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_dev_terminal(
+    state: State<'_, AppState>,
+    working_dir: Option<String>,
+) -> Result<(), String> {
+    let cfg = state.config.read().await.clone();
+    tools::open_dev_terminal(&cfg, working_dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_in_vscode(path: String) -> Result<(), String> {
+    tools::open_in_vscode(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_external(target: String) -> Result<(), String> {
+    tools::open_path_or_url(&target).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn quick_create_project(
+    state: State<'_, AppState>,
+    name: String,
+    template: String,
+) -> Result<String, String> {
+    let cfg = state.config.read().await.clone();
+    let msg = tools::quick_create_project(&cfg, &name, &template)
+        .await
+        .map_err(|e| e.to_string())?;
+    let nginx_running = state.processes.read().await.contains_key("nginx");
+    if nginx_running {
+        let _ = services::restart_service(&state, "nginx").await;
+    }
+    Ok(msg)
+}
+
+#[tauri::command]
+async fn list_logs() -> Result<Vec<LogFileInfo>, String> {
+    Ok(logs::list_log_sources())
+}
+
+#[tauri::command]
+async fn read_log(log_id: String, max_lines: Option<usize>) -> Result<String, String> {
+    Ok(logs::read_log_tail(&log_id, max_lines.unwrap_or(250)))
+}
+
+#[tauri::command]
+async fn clear_log(log_id: String) -> Result<(), String> {
+    logs::clear_log(&log_id).map_err(|e| e.to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app_state = AppState::new();
+    append_devdock_log("INFO", "DevDock starting up");
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(app_state)
+        .setup(|app| {
+            let handle = app.handle();
+            let _ = tray::setup_tray(handle);
+
+            // Auto-start services if enabled in config
+            let app_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app_handle.state::<AppState>();
+                let auto_start = state.config.read().await.auto_start_services;
+                if auto_start {
+                    let _ = services::start_all(&state).await;
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app_handle = window.app_handle().clone();
+                let should_minimize = tauri::async_runtime::block_on(async {
+                    let state = app_handle.state::<AppState>();
+                    let cfg = state.config.read().await;
+                    cfg.minimize_to_tray
+                });
+                if should_minimize {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    tauri::async_runtime::block_on(async {
+                        let state = app_handle.state::<AppState>();
+                        let _ = services::stop_all(&state).await;
+                    });
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            get_app_data_path,
+            update_config,
+            get_runtimes,
+            check_runtime_updates,
+            install_runtime,
+            switch_runtime_version,
+            uninstall_runtime,
+            get_services_status,
+            start_service,
+            stop_service,
+            restart_service,
+            start_all_services,
+            stop_all_services,
+            get_sites,
+            toggle_site_ssl,
+            sync_vhosts_and_hosts,
+            get_ssl_status,
+            trust_root_ca,
+            scan_ports,
+            kill_port_process,
+            get_system_telemetry,
+            sync_windows_path,
+            get_php_extensions,
+            toggle_php_extension,
+            get_php_ini_settings,
+            save_php_ini_settings,
+            open_dev_terminal,
+            open_in_vscode,
+            open_external,
+            quick_create_project,
+            list_logs,
+            read_log,
+            clear_log,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running DevDock");
+}

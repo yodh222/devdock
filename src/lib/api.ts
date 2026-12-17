@@ -1,0 +1,111 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import type {
+  AppConfig,
+  DownloadProgressEvent,
+  LogFileInfo,
+  PhpExtension,
+  PhpIniSettings,
+  PortEntry,
+  RuntimeToolView,
+  ServiceStatus,
+  SiteInfo,
+  SslStatus,
+  SystemTelemetry,
+} from "../types";
+
+export const isTauri = () =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export const api = {
+  getConfig: () => invoke<AppConfig>("get_config"),
+  getAppDataPath: () => invoke<string>("get_app_data_path"),
+  updateConfig: (config: AppConfig) =>
+    invoke<AppConfig>("update_config", { config }),
+
+  getRuntimes: () => invoke<RuntimeToolView[]>("get_runtimes"),
+  checkRuntimeUpdates: () => invoke<string[]>("check_runtime_updates"),
+  installRuntime: (toolId: string, version: string) =>
+    invoke<void>("install_runtime", { toolId, version }),
+  switchRuntimeVersion: (toolId: string, version: string) =>
+    invoke<AppConfig>("switch_runtime_version", { toolId, version }),
+  uninstallRuntime: (toolId: string, version: string) =>
+    invoke<void>("uninstall_runtime", { toolId, version }),
+
+  getServicesStatus: () => invoke<ServiceStatus[]>("get_services_status"),
+  startService: (serviceId: string) =>
+    invoke<void>("start_service", { serviceId }),
+  stopService: (serviceId: string) =>
+    invoke<void>("stop_service", { serviceId }),
+  restartService: (serviceId: string) =>
+    invoke<void>("restart_service", { serviceId }),
+  startAllServices: () => invoke<string[]>("start_all_services"),
+  stopAllServices: () => invoke<void>("stop_all_services"),
+
+  getSites: () => invoke<SiteInfo[]>("get_sites"),
+  toggleSiteSsl: (siteName: string, enable: boolean) =>
+    invoke<SiteInfo[]>("toggle_site_ssl", { siteName, enable }),
+  syncVhostsAndHosts: () => invoke<string>("sync_vhosts_and_hosts"),
+  getSslStatus: () => invoke<SslStatus>("get_ssl_status"),
+  trustRootCa: () => invoke<string>("trust_root_ca"),
+
+  scanPorts: () => invoke<PortEntry[]>("scan_ports"),
+  killPortProcess: (pid: number) => invoke<string>("kill_port_process", { pid }),
+  getSystemTelemetry: () => invoke<SystemTelemetry>("get_system_telemetry"),
+  syncWindowsPath: (enable: boolean) =>
+    invoke<string>("sync_windows_path", { enable }),
+
+  getPhpExtensions: () => invoke<PhpExtension[]>("get_php_extensions"),
+  togglePhpExtension: (extName: string, enable: boolean) =>
+    invoke<void>("toggle_php_extension", { extName, enable }),
+  getPhpIniSettings: () => invoke<PhpIniSettings>("get_php_ini_settings"),
+  savePhpIniSettings: (settings: PhpIniSettings) =>
+    invoke<void>("save_php_ini_settings", { settings }),
+
+  openDevTerminal: (workingDir?: string) =>
+    invoke<void>("open_dev_terminal", { workingDir: workingDir ?? null }),
+  openInVscode: (path: string) => invoke<void>("open_in_vscode", { path }),
+  openExternal: (target: string) => invoke<void>("open_external", { target }),
+  quickCreateProject: (name: string, template: string) =>
+    invoke<string>("quick_create_project", { name, template }),
+
+  listLogs: () => invoke<LogFileInfo[]>("list_logs"),
+  readLog: (logId: string, maxLines = 250) =>
+    invoke<string>("read_log", { logId, maxLines }),
+  clearLog: (logId: string) => invoke<void>("clear_log", { logId }),
+
+  pickFolder: async (defaultPath?: string): Promise<string | null> => {
+    const selected = await openDialog({
+      directory: true,
+      multiple: false,
+      defaultPath,
+      title: "Select Projects Directory",
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
+  onDownloadProgress: (
+    handler: (ev: DownloadProgressEvent) => void
+  ): Promise<UnlistenFn> => {
+    return listen<DownloadProgressEvent>("download-progress", (e) =>
+      handler(e.payload)
+    );
+  },
+};
+
+export function formatUptime(secs: number): string {
+  if (secs <= 0) return "just started";
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}

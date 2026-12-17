@@ -1,0 +1,146 @@
+export type NavTab =
+  | "overview"
+  | "runtimes"
+  | "sites"
+  | "php"
+  | "doctor"
+  | "logs"
+  | "settings";
+
+export interface ServicePorts {
+  http: number;
+  https: number;
+  phpCgi: number;
+  mariadb: number;
+  redis: number;
+  mailpitHttp: number;
+  mailpitSmtp: number;
+}
+
+export interface AppConfig {
+  projectsDir: string;
+  domainSuffix: string;
+  autoVhosts: boolean;
+  autoSsl: boolean;
+  activeWebServer: string;
+  theme: "dark" | "light" | string;
+  autoStartServices: boolean;
+  minimizeToTray: boolean;
+  ports: ServicePorts;
+  activeVersions: Record<string, string>;
+  enabledServices: string[];
+  customDocRoots: Record<string, string>;
+  sslDisabledSites: string[];
+}
+
+export interface RuntimeRelease {
+  version: string;
+  label: string;
+  downloadUrl: string;
+  fileType: string;
+  recommended: boolean;
+  sizeHint: string;
+}
+
+export interface RuntimeToolView {
+  id: string;
+  name: string;
+  category: "web" | "language" | "database" | "cache" | "tools" | string;
+  description: string;
+  isService: boolean;
+  homepage: string;
+  installedVersions: string[];
+  activeVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releases: RuntimeRelease[];
+}
+
+export interface DownloadProgressEvent {
+  toolId: string;
+  version: string;
+  stage: "downloading" | "extracting" | "configuring" | "done" | "error";
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  message: string;
+}
+
+export interface ServiceStatus {
+  id: string;
+  name: string;
+  installed: boolean;
+  version: string | null;
+  running: boolean;
+  pid: number | null;
+  port: number;
+  extraPort: number | null;
+  memoryMb: number;
+  uptimeSecs: number;
+  description: string;
+}
+
+export interface SiteInfo {
+  name: string;
+  domain: string;
+  url: string;
+  path: string;
+  docRoot: string;
+  framework: string;
+  sslEnabled: boolean;
+  certReady: boolean;
+  hostsSynced: boolean;
+}
+
+export interface SslStatus {
+  caExists: boolean;
+  caTrusted: boolean;
+  caPath: string;
+}
+
+export interface PortEntry {
+  port: number;
+  localAddress: string;
+  pid: number;
+  processName: string;
+  memoryMb: number;
+  conflictsWith: string | null;
+  isDevdockManaged: boolean;
+}
+
+export interface SystemTelemetry {
+  cpuPercent: number;
+  memoryUsedGb: number;
+  memoryTotalGb: number;
+  pathSynced: boolean;
+}
+
+export interface PhpExtension {
+  name: string;
+  dllName: string;
+  enabled: boolean;
+  description: string;
+}
+
+export interface PhpIniSettings {
+  memoryLimit: string;
+  uploadMaxFilesize: string;
+  postMaxSize: string;
+  maxExecutionTime: string;
+  displayErrors: string;
+  iniPath: string;
+}
+
+export interface LogFileInfo {
+  id: string;
+  label: string;
+  filename: string;
+  sizeBytes: number;
+}
+
+export interface ToastItem {
+  id: string;
+  type: "success" | "error" | "info";
+  title: string;
+  detail?: string;
+}
