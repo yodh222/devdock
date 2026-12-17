@@ -292,15 +292,42 @@ fn write_shim_files(dir: &Path, spec: &ShimSpec) -> Result<PathBuf> {
     fs::write(&cmd_path, cmd_content)?;
 
     // 2. Git Bash / MSYS2 shim (extensionless POSIX shell script)
-    let target_posix = target_str.replace('\\', "/");
+    // For Windows .cmd targets like npm.cmd / npx.cmd, prefer the sibling POSIX script (npm / npx) if it exists
+    let posix_target_path = if spec.is_batch_target {
+        let sibling = spec.target_exe.with_extension("");
+        if sibling.exists() {
+            sibling
+        } else {
+            spec.target_exe.clone()
+        }
+    } else {
+        spec.target_exe.clone()
+    };
+    let to_msys = |p: &Path| -> String {
+        let s = p.to_string_lossy().replace('\\', "/");
+        if s.len() >= 2 && s.as_bytes()[1] == b':' {
+            let drive = (s.as_bytes()[0] as char).to_ascii_lowercase();
+            format!("/{}{}", drive, &s[2..])
+        } else {
+            s
+        }
+    };
+    let target_posix = to_msys(&posix_target_path);
+    let posix_path_prefix: String = spec
+        .extra_path_dirs
+        .iter()
+        .filter(|p| p.exists())
+        .map(|p| to_msys(p))
+        .collect::<Vec<_>>()
+        .join(":");
     let args_posix = spec
         .extra_args_prefix
         .as_deref()
         .map(|a| format!(" {}", a.replace('\\', "/")))
         .unwrap_or_default();
     let sh_content = format!(
-        "#!/bin/sh\nexec \"{}\"{} \"$@\"\n",
-        target_posix, args_posix
+        "#!/bin/sh\nexport PATH=\"{}:$PATH\"\nexec \"{}\"{} \"$@\"\n",
+        posix_path_prefix, target_posix, args_posix
     );
     fs::write(&sh_path, sh_content)?;
 
