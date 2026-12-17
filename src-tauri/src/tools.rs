@@ -17,20 +17,25 @@ pub fn open_dev_terminal(cfg: &AppConfig, working_dir: Option<String>) -> Result
         .unwrap_or_else(|| PathBuf::from(&cfg.projects_dir));
 
     let isolated_path = build_isolated_path(cfg);
+    let py_ver = cfg
+        .active_versions
+        .get("python")
+        .cloned()
+        .unwrap_or_else(|| "—".to_string());
     let php_ver = cfg
         .active_versions
         .get("php")
         .cloned()
-        .unwrap_or_else(|| "not installed".to_string());
+        .unwrap_or_else(|| "—".to_string());
     let node_ver = cfg
         .active_versions
         .get("node")
         .cloned()
-        .unwrap_or_else(|| "not installed".to_string());
+        .unwrap_or_else(|| "—".to_string());
 
     let banner = format!(
-        "Write-Host 'DevDock Terminal' -ForegroundColor Green -NoNewline; Write-Host ' | PHP {} | Node {}' -ForegroundColor DarkGray",
-        php_ver, node_ver
+        "Write-Host 'DevDock Terminal' -ForegroundColor Green -NoNewline; Write-Host ' | Python {} | PHP {} | Node {}' -ForegroundColor DarkGray",
+        py_ver, php_ver, node_ver
     );
 
     // Prefer Windows Terminal (`wt.exe`) if available

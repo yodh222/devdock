@@ -8,9 +8,13 @@ Dirancang dengan UI/UX **modern, clean, minimalist, dan informative** serta alur
 
 - **1-Click Service & Runtime Manager**:
   - Start / Stop / Restart All Services dari sidebar, dashboard, maupun Windows System Tray.
-  - Download, install, update, uninstall, dan switch versi **Nginx, Apache, PHP (8.4/8.3/8.2), MariaDB, Redis, Node.js, Mailpit, dan Composer** langsung dari satu tempat.
-  - **Check Upstream Updates** real-time (PHP, Node.js, Mailpit, Composer) dengan tombol **1-Click Update / Update All**.
+  - Download, install, update, uninstall, dan switch versi **Python (3.14/3.13/3.12/3.11 + pip & venv), Nginx, Apache, PHP (8.4/8.3/8.2), MariaDB, Redis, Node.js, Mailpit, dan Composer** langsung dari satu tempat.
+  - **Check Upstream Updates** real-time (Python, PHP, Node.js, Mailpit, Composer) dengan tombol **1-Click Update / Update All**.
   - **1-Click Starter Stack** untuk setup pertama kali secara instan.
+- **Auto-Shim Global PATH & Environment Variables Manager**:
+  - Sistem **Dynamic CLI Shims** (`%LOCALAPPDATA%\DevDock\shims`) yang dipin di posisi `#1` Windows User `PATH` (`REG_EXPAND_SZ` + Win32 `WM_SETTINGCHANGE` broadcast).
+  - Switch versi di DevDock (misal **Python 3.12 → 3.13**, **PHP 8.3 → 8.4**, atau **Node 20 → 22**) langsung mengubah versi di **semua terminal — bahkan terminal yang sudah terbuka di VS Code / PowerShell / CMD / Git Bash** tanpa perlu restart terminal!
+  - Editor terpusat untuk melihat active shims, mengatur prioritas Windows User `PATH`, serta menambah/mengedit/menghapus **Windows User Environment Variables**.
 - **Auto Virtual Hosts & Local SSL (Pure Rust)**:
   - Auto-detect folder di direktori project (`%USERPROFILE%\DevDock\www` atau folder custom) menjadi domain lokal `https://<project>.test`.
   - Auto-detect framework (**Laravel, Symfony, WordPress, Vite, Next.js, PHP, Static**) termasuk pengaturan `public/` document root otomatis.
@@ -33,6 +37,7 @@ Dirancang dengan UI/UX **modern, clean, minimalist, dan informative** serta alur
 
 - **Managed Runtimes, Config, Certs & Data**: `%LOCALAPPDATA%\DevDock\`
   - `bin/` — Binary portable per versi
+  - `shims/` — Dynamic CLI shims untuk live version switching di semua terminal
   - `etc/` — Konfigurasi Nginx, Apache, MariaDB, Redis
   - `data/` — Volume persisten database (aman saat upgrade versi)
   - `certs/` — Local Root CA & sertifikat SSL per site

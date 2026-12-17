@@ -6,6 +6,7 @@ import { StatusBar } from "./components/StatusBar";
 import { ToastStack } from "./components/ToastStack";
 import { api } from "./lib/api";
 import { DoctorPage } from "./pages/DoctorPage";
+import { EnvPage } from "./pages/EnvPage";
 import { LogsPage } from "./pages/LogsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PhpPage } from "./pages/PhpPage";
@@ -285,7 +286,11 @@ export default function App() {
     try {
       await api.switchRuntimeVersion(toolId, version);
       await refreshCore();
-      notify("success", `Switched ${toolId} to v${version}`);
+      notify(
+        "success",
+        `Switched ${toolId} to v${version}`,
+        "Dynamic CLI shims updated — open terminals use the new version immediately."
+      );
     } catch (e) {
       notify("error", `Switch failed`, String(e));
     }
@@ -460,6 +465,16 @@ export default function App() {
                 onSwitch={handleSwitchVersion}
                 onUninstall={handleUninstallRuntime}
                 onOpenExternal={(u) => void api.openExternal(u)}
+              />
+            )}
+
+            {activeTab === "env" && (
+              <EnvPage
+                runtimes={runtimes}
+                onSwitchVersion={handleSwitchVersion}
+                onSyncPath={handleSyncPath}
+                onOpenExternal={(p) => void api.openExternal(p)}
+                onNotify={notify}
               />
             )}
 

@@ -118,10 +118,10 @@ async fn do_install(
 
     let total_bytes = resp.content_length().unwrap_or(0);
     fs::create_dir_all(tmp_dir())?;
-    let ext = if release.file_type == "phar" {
-        "phar"
-    } else {
-        "zip"
+    let ext = match release.file_type.as_str() {
+        "phar" => "phar",
+        "tar.gz" => "tar.gz",
+        _ => "zip",
     };
     let tmp_file_path = tmp_dir().join(format!("{}-{}.{}", tool_id, release.version, ext));
 
@@ -191,6 +191,23 @@ async fn do_install(
         fs::copy(&tmp_file_path, &phar_dest)?;
         let bat_dest = target_dir.join("composer.bat");
         fs::write(&bat_dest, "@echo off\r\nphp \"%~dp0composer.phar\" %*\r\n")?;
+    } else if release.file_type == "tar.gz" {
+        emit_progress(
+            app,
+            DownloadProgressEvent {
+                tool_id: tool_id.to_string(),
+                version: release.version.clone(),
+                stage: "extracting".to_string(),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                percent: 85.0,
+                message: format!("Extracting {} {} (.tar.gz)...", tool_id, release.version),
+            },
+        );
+
+        let tar_path = tmp_file_path.clone();
+        let extract_dest = target_dir.clone();
+        tokio::task::spawn_blocking(move || extract_tar_gz(&tar_path, &extract_dest)).await??;
     } else {
         emit_progress(
             app,
@@ -229,12 +246,13 @@ async fn do_install(
     let root = unwrap_single_subdir(&target_dir);
     post_install_setup(tool_id, &root)?;
 
-    // Activate newly installed version automatically
+    // Activate newly installed version & regenerate dynamic CLI shims automatically
     {
         let mut cfg = state.config.write().await;
         cfg.active_versions
             .insert(tool_id.to_string(), release.version.clone());
         save_config(&cfg)?;
+        let _ = crate::shims::regenerate_shims(&cfg);
     }
 
     append_devdock_log(
@@ -255,6 +273,14 @@ async fn do_install(
         },
     );
 
+    Ok(())
+}
+
+pub fn extract_tar_gz(tar_gz_path: &Path, dest: &Path) -> Result<()> {
+    let file = File::open(tar_gz_path)?;
+    let gz = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(gz);
+    archive.unpack(dest)?;
     Ok(())
 }
 
@@ -356,6 +382,7 @@ pub async fn uninstall_runtime(state: &AppState, tool_id: &str, version: &str) -
         let mut cfg = state.config.write().await;
         crate::config::sync_installed_active_versions(&mut cfg);
         save_config(&cfg)?;
+        let _ = crate::shims::regenerate_shims(&cfg);
     }
     append_devdock_log("INFO", &format!("Uninstalled {} {}", tool_id, version));
     Ok(())

@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, active_path_entries, active_tool_root, append_devdock_log};
+use crate::config::{AppConfig, active_tool_root, append_devdock_log};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -183,85 +183,8 @@ pub fn get_system_telemetry(cfg: &AppConfig) -> SystemTelemetry {
     }
 }
 
-pub fn is_windows_path_synced(cfg: &AppConfig) -> bool {
-    let entries = active_path_entries(cfg);
-    if entries.is_empty() {
-        return false;
-    }
-    let user_path = read_user_path_env().unwrap_or_default().to_lowercase();
-    entries
-        .iter()
-        .all(|p| user_path.contains(&p.to_string_lossy().to_lowercase()))
-}
-
-fn read_user_path_env() -> Result<String> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        let out = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "[Environment]::GetEnvironmentVariable('Path', 'User')",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()?;
-        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
-    }
-    #[cfg(not(target_os = "windows"))]
-    Ok(String::new())
-}
-
-pub fn sync_windows_user_path(cfg: &AppConfig, enable: bool) -> Result<String> {
-    let app_bin_prefix = crate::config::bin_dir().to_string_lossy().to_lowercase();
-    let current = read_user_path_env().unwrap_or_default();
-
-    // Remove any existing DevDock bin paths first so version switches stay clean
-    let mut kept: Vec<String> = current
-        .split(';')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && !s.to_lowercase().starts_with(&app_bin_prefix))
-        .collect();
-
-    if enable {
-        let mut new_entries: Vec<String> = active_path_entries(cfg)
-            .into_iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
-        new_entries.extend(kept);
-        kept = new_entries;
-    }
-
-    let final_path = kept.join(";");
-    let escaped = final_path.replace('\'', "''");
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        let script = format!(
-            "[Environment]::SetEnvironmentVariable('Path', '{}', 'User')",
-            escaped
-        );
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .context("Failed to update Windows User PATH")?;
-        if !out.status.success() {
-            return Err(anyhow!(
-                "PowerShell error: {}",
-                String::from_utf8_lossy(&out.stderr)
-            ));
-        }
-    }
-
-    let msg = if enable {
-        "Active DevDock runtimes added to Windows User PATH! Open a new terminal to use php/node/composer/mysql anywhere."
-    } else {
-        "Removed DevDock runtimes from Windows User PATH."
-    };
-    append_devdock_log("INFO", msg);
-    Ok(msg.to_string())
+pub fn is_windows_path_synced(_cfg: &AppConfig) -> bool {
+    crate::env_manager::is_shims_in_user_path()
 }
 
 fn extension_description(name: &str) -> &'static str {

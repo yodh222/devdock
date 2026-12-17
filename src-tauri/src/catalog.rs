@@ -8,7 +8,7 @@ pub struct RuntimeRelease {
     pub version: String,
     pub label: String,
     pub download_url: String,
-    pub file_type: String, // "zip" | "phar"
+    pub file_type: String, // "zip" | "tar.gz" | "phar"
     pub recommended: bool,
     pub size_hint: String,
 }
@@ -144,6 +144,48 @@ pub fn default_catalog() -> Vec<CatalogTool> {
                     file_type: "zip".to_string(),
                     recommended: true,
                     size_hint: "~5.4 MB".to_string(),
+                },
+            ],
+        },
+        CatalogTool {
+            id: "python".to_string(),
+            name: "Python".to_string(),
+            category: "language".to_string(),
+            description: "Standalone CPython with pip & venv — switch versions and every terminal updates instantly via shims.".to_string(),
+            is_service: false,
+            homepage: "https://www.python.org".to_string(),
+            releases: vec![
+                RuntimeRelease {
+                    version: "3.13.18".to_string(),
+                    label: "3.13.18 (Recommended)".to_string(),
+                    download_url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz".to_string(),
+                    file_type: "tar.gz".to_string(),
+                    recommended: true,
+                    size_hint: "~46 MB".to_string(),
+                },
+                RuntimeRelease {
+                    version: "3.12.16".to_string(),
+                    label: "3.12.16 (Stable)".to_string(),
+                    download_url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz".to_string(),
+                    file_type: "tar.gz".to_string(),
+                    recommended: false,
+                    size_hint: "~45 MB".to_string(),
+                },
+                RuntimeRelease {
+                    version: "3.14.11".to_string(),
+                    label: "3.14.11 (Latest)".to_string(),
+                    download_url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz".to_string(),
+                    file_type: "tar.gz".to_string(),
+                    recommended: false,
+                    size_hint: "~49 MB".to_string(),
+                },
+                RuntimeRelease {
+                    version: "3.11.18".to_string(),
+                    label: "3.11.18 (Legacy)".to_string(),
+                    download_url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz".to_string(),
+                    file_type: "tar.gz".to_string(),
+                    recommended: false,
+                    size_hint: "~47 MB".to_string(),
                 },
             ],
         },
@@ -399,6 +441,57 @@ pub async fn refresh_catalog_from_upstream(catalog: &mut [CatalogTool]) -> Vec<S
                         for rel in new_php {
                             if !tool.releases.iter().any(|r| r.version == rel.version) {
                                 updated_tools.push(format!("PHP {}", rel.version));
+                                tool.releases.push(rel);
+                            }
+                        }
+                        tool.releases
+                            .sort_by(|a, b| compare_versions_desc(&a.version, &b.version));
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Python standalone releases (astral-sh/python-build-standalone)
+    if let Ok(resp) = client
+        .get("https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest")
+        .send()
+        .await
+    {
+        if let Ok(val) = resp.json::<serde_json::Value>().await {
+            if let Some(assets) = val["assets"].as_array() {
+                let mut found_py: Vec<RuntimeRelease> = Vec::new();
+                for asset in assets {
+                    let Some(name) = asset["name"].as_str() else {
+                        continue;
+                    };
+                    let Some(url) = asset["browser_download_url"].as_str() else {
+                        continue;
+                    };
+                    if name.starts_with("cpython-3.")
+                        && name.ends_with("-x86_64-pc-windows-msvc-install_only.tar.gz")
+                    {
+                        if let Some(ver) = name
+                            .strip_prefix("cpython-")
+                            .and_then(|s| s.split('+').next())
+                        {
+                            let mb = asset["size"].as_u64().unwrap_or(47_000_000) / 1_048_576;
+                            found_py.push(RuntimeRelease {
+                                version: ver.to_string(),
+                                label: format!("{} (Standalone + pip)", ver),
+                                download_url: url.to_string(),
+                                file_type: "tar.gz".to_string(),
+                                recommended: ver.starts_with("3.13."),
+                                size_hint: format!("~{} MB", mb),
+                            });
+                        }
+                    }
+                }
+                if !found_py.is_empty() {
+                    if let Some(tool) = catalog.iter_mut().find(|t| t.id == "python") {
+                        for rel in found_py {
+                            if !tool.releases.iter().any(|r| r.version == rel.version) {
+                                updated_tools.push(format!("Python {}", rel.version));
                                 tool.releases.push(rel);
                             }
                         }

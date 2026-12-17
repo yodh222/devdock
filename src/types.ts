@@ -1,6 +1,7 @@
 export type NavTab =
   | "overview"
   | "runtimes"
+  | "env"
   | "sites"
   | "php"
   | "doctor"
@@ -136,6 +137,34 @@ export interface LogFileInfo {
   label: string;
   filename: string;
   sizeBytes: number;
+}
+
+export interface ShimInfo {
+  command: string;
+  toolId: string;
+  version: string;
+  targetPath: string;
+  shimPath: string;
+}
+
+export interface EnvVarEntry {
+  name: string;
+  value: string;
+}
+
+export interface PathEntryInfo {
+  path: string;
+  exists: boolean;
+  isDevdockShims: boolean;
+}
+
+export interface EnvOverview {
+  shimsDir: string;
+  shimsInPath: boolean;
+  shimsIsFirst: boolean;
+  shims: ShimInfo[];
+  pathEntries: PathEntryInfo[];
+  userVars: EnvVarEntry[];
 }
 
 export interface ToastItem {

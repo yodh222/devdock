@@ -2,8 +2,10 @@ mod catalog;
 mod config;
 mod doctor;
 mod downloader;
+mod env_manager;
 mod logs;
 mod services;
+mod shims;
 mod state;
 mod tools;
 mod tray;
@@ -12,8 +14,10 @@ mod vhosts;
 use catalog::{RuntimeToolView, build_runtime_views, refresh_catalog_from_upstream};
 use config::{AppConfig, app_data_dir, append_devdock_log, ensure_directories, save_config};
 use doctor::{PhpExtension, PhpIniSettings, PortEntry, SystemTelemetry};
+use env_manager::EnvOverview;
 use logs::LogFileInfo;
 use services::ServiceStatus;
+use shims::ShimInfo;
 use state::AppState;
 use std::collections::HashSet;
 use tauri::{AppHandle, Manager, State, WindowEvent};
@@ -99,6 +103,8 @@ async fn switch_runtime_version(
         let mut cfg = state.config.write().await;
         cfg.active_versions.insert(tool_id.clone(), version.clone());
         save_config(&cfg).map_err(|e| e.to_string())?;
+        // Instantly update dynamic shims so EVERY terminal (even open ones) switches versions!
+        let _ = shims::regenerate_shims(&cfg);
         cfg.clone()
     };
 
@@ -251,10 +257,39 @@ async fn get_system_telemetry(state: State<'_, AppState>) -> Result<SystemTeleme
 #[tauri::command]
 async fn sync_windows_path(state: State<'_, AppState>, enable: bool) -> Result<String, String> {
     let cfg = state.config.read().await.clone();
-    tokio::task::spawn_blocking(move || doctor::sync_windows_user_path(&cfg, enable))
+    tokio::task::spawn_blocking(move || env_manager::set_shims_in_user_path(&cfg, enable))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_env_overview(state: State<'_, AppState>) -> Result<EnvOverview, String> {
+    let cfg = state.config.read().await.clone();
+    tokio::task::spawn_blocking(move || env_manager::get_env_overview(&cfg))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn regenerate_shims(state: State<'_, AppState>) -> Result<Vec<ShimInfo>, String> {
+    let cfg = state.config.read().await.clone();
+    shims::regenerate_shims(&cfg).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_user_env_var(name: String, value: String) -> Result<(), String> {
+    env_manager::set_user_env_var(&name, &value).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_user_env_var(name: String) -> Result<(), String> {
+    env_manager::delete_user_env_var(&name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn update_user_path_entries(entries: Vec<String>) -> Result<(), String> {
+    env_manager::update_user_path_entries(entries).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -361,12 +396,13 @@ pub fn run() {
             let handle = app.handle();
             let _ = tray::setup_tray(handle);
 
-            // Auto-start services if enabled in config
+            // Regenerate dynamic shims & auto-start services if enabled
             let app_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let state = app_handle.state::<AppState>();
-                let auto_start = state.config.read().await.auto_start_services;
-                if auto_start {
+                let cfg = state.config.read().await.clone();
+                let _ = shims::regenerate_shims(&cfg);
+                if cfg.auto_start_services {
                     let _ = services::start_all(&state).await;
                 }
             });
@@ -415,6 +451,11 @@ pub fn run() {
             kill_port_process,
             get_system_telemetry,
             sync_windows_path,
+            get_env_overview,
+            regenerate_shims,
+            set_user_env_var,
+            delete_user_env_var,
+            update_user_path_entries,
             get_php_extensions,
             toggle_php_extension,
             get_php_ini_settings,

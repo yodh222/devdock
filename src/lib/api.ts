@@ -4,12 +4,14 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppConfig,
   DownloadProgressEvent,
+  EnvOverview,
   LogFileInfo,
   PhpExtension,
   PhpIniSettings,
   PortEntry,
   RuntimeToolView,
   ServiceStatus,
+  ShimInfo,
   SiteInfo,
   SslStatus,
   SystemTelemetry,
@@ -55,6 +57,14 @@ export const api = {
   getSystemTelemetry: () => invoke<SystemTelemetry>("get_system_telemetry"),
   syncWindowsPath: (enable: boolean) =>
     invoke<string>("sync_windows_path", { enable }),
+  getEnvOverview: () => invoke<EnvOverview>("get_env_overview"),
+  regenerateShims: () => invoke<ShimInfo[]>("regenerate_shims"),
+  setUserEnvVar: (name: string, value: string) =>
+    invoke<void>("set_user_env_var", { name, value }),
+  deleteUserEnvVar: (name: string) =>
+    invoke<void>("delete_user_env_var", { name }),
+  updateUserPathEntries: (entries: string[]) =>
+    invoke<void>("update_user_path_entries", { entries }),
 
   getPhpExtensions: () => invoke<PhpExtension[]>("get_php_extensions"),
   togglePhpExtension: (extName: string, enable: boolean) =>

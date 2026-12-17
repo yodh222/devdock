@@ -71,7 +71,7 @@ export function OverviewPage({
     (d) => d.stage !== "done" && d.stage !== "error"
   );
 
-  const quickSwitchTools = ["php", "node", "mariadb", "nginx"]
+  const quickSwitchTools = ["python", "php", "node", "mariadb"]
     .map((id) => runtimes.find((r) => r.id === id))
     .filter((r): r is RuntimeToolView => Boolean(r));
 

@@ -16,6 +16,7 @@ export function StatusBar({
   runningCount,
   onNavigate,
 }: StatusBarProps) {
+  const pyVer = config?.activeVersions["python"];
   const phpVer = config?.activeVersions["php"];
   const nodeVer = config?.activeVersions["node"];
   const dbVer = config?.activeVersions["mariadb"];
@@ -33,6 +34,13 @@ export function StatusBar({
             }`}
           />
           <span>{runningCount > 0 ? `${runningCount} active` : "Idle"}</span>
+        </button>
+
+        <button
+          onClick={() => onNavigate("runtimes")}
+          className="hover:text-slate-800 dark:hover:text-slate-200 transition cursor-pointer"
+        >
+          Py <span className="text-slate-700 dark:text-slate-200">{pyVer ?? "—"}</span>
         </button>
 
         <button
@@ -59,16 +67,16 @@ export function StatusBar({
 
       <div className="flex items-center gap-4">
         <button
-          onClick={() => onNavigate("settings")}
+          onClick={() => onNavigate("env")}
           className={`flex items-center gap-1 transition cursor-pointer ${
             telemetry?.pathSynced
               ? "text-emerald-600 dark:text-emerald-400"
               : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
           }`}
-          title="Windows User PATH Sync Status"
+          title="Auto-Shim Windows User PATH Status"
         >
           <TerminalSquare className="w-3 h-3" />
-          <span>PATH {telemetry?.pathSynced ? "Synced" : "Local"}</span>
+          <span>Shims {telemetry?.pathSynced ? "Live" : "Off"}</span>
         </button>
 
         <button

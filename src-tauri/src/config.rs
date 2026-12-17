@@ -133,6 +133,7 @@ pub fn ensure_directories(cfg: &AppConfig) -> Result<()> {
         certs_dir(),
         logs_dir(),
         tmp_dir(),
+        app_data_dir().join("shims"),
         PathBuf::from(&cfg.projects_dir),
     ];
 
@@ -253,7 +254,7 @@ pub fn compare_versions_desc(a: &str, b: &str) -> std::cmp::Ordering {
 
 pub fn sync_installed_active_versions(cfg: &mut AppConfig) {
     let tools = [
-        "php", "nginx", "apache", "mariadb", "redis", "node", "mailpit", "composer",
+        "python", "php", "nginx", "apache", "mariadb", "redis", "node", "mailpit", "composer",
     ];
     for tool in tools {
         let installed = list_installed_versions(tool);
@@ -319,9 +320,15 @@ pub fn find_tool_executable(cfg: &AppConfig, tool_id: &str, exe_names: &[&str]) 
 /// Returns list of directories to prepend to PATH for all active runtimes.
 pub fn active_path_entries(cfg: &AppConfig) -> Vec<PathBuf> {
     let mut entries = Vec::new();
-    let tool_order = ["php", "composer", "node", "mariadb", "nginx", "apache", "redis", "mailpit"];
+    let tool_order = [
+        "python", "php", "composer", "node", "mariadb", "nginx", "apache", "redis", "mailpit",
+    ];
     for tool in tool_order {
         if let Some(root) = active_tool_root(cfg, tool) {
+            let scripts_sub = root.join("Scripts");
+            if scripts_sub.exists() && scripts_sub.is_dir() {
+                entries.push(scripts_sub);
+            }
             let bin_sub = root.join("bin");
             if bin_sub.exists() && bin_sub.is_dir() {
                 entries.push(bin_sub);
@@ -336,12 +343,14 @@ pub fn active_path_entries(cfg: &AppConfig) -> Vec<PathBuf> {
     entries
 }
 
-/// Builds an isolated Windows PATH string with DevDock active runtimes prepended.
+/// Builds an isolated Windows PATH string with DevDock shims & active runtimes prepended.
 pub fn build_isolated_path(cfg: &AppConfig) -> String {
-    let mut parts: Vec<String> = active_path_entries(cfg)
-        .into_iter()
-        .map(|p| p.to_string_lossy().to_string())
-        .collect();
+    let mut parts: Vec<String> = vec![app_data_dir().join("shims").to_string_lossy().to_string()];
+    parts.extend(
+        active_path_entries(cfg)
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string()),
+    );
     if let Ok(existing) = std::env::var("PATH") {
         parts.push(existing);
     }

@@ -122,6 +122,14 @@ export function CommandPalette({
         run: () => onNavigate("runtimes"),
       },
       {
+        id: "nav-env",
+        label: "Go to Env & Auto-Shim PATH Manager",
+        group: "Navigate",
+        hint: "Manage shims, PATH priority & Windows env variables",
+        icon: Terminal,
+        run: () => onNavigate("env"),
+      },
+      {
         id: "nav-php",
         label: "Go to PHP & Extensions",
         group: "Navigate",

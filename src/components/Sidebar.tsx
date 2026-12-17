@@ -11,6 +11,7 @@ import {
   SlidersHorizontal,
   Square,
   Terminal,
+  TerminalSquare,
   FileText,
 } from "lucide-react";
 import type { NavTab } from "../types";
@@ -70,6 +71,7 @@ export function Sidebar({
       badge: updatesCount > 0 ? updatesCount : undefined,
       badgeTone: "amber",
     },
+    { id: "env", label: "Env & PATH", icon: TerminalSquare },
     { id: "sites", label: "Sites & SSL", icon: Globe },
     { id: "php", label: "PHP & Ext", icon: SlidersHorizontal },
     {
@@ -101,7 +103,7 @@ export function Sidebar({
               DevDock
             </div>
             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              v1.0 · Rust Core
+              v1.1 · Rust Core
             </div>
           </div>
         </div>
