@@ -14,7 +14,9 @@ mod vhosts;
 
 use catalog::{RuntimeToolView, build_runtime_views, refresh_catalog_from_upstream};
 use config::{AppConfig, app_data_dir, append_devdock_log, ensure_directories, save_config};
-use doctor::{PhpExtension, PhpIniSettings, PortEntry, SystemTelemetry};
+use doctor::{
+    AutoResolveReport, DiagnosticIssue, PhpExtension, PhpIniSettings, PortEntry, SystemTelemetry,
+};
 use env_manager::EnvOverview;
 use logs::LogFileInfo;
 use services::ServiceStatus;
@@ -403,6 +405,50 @@ async fn kill_port_process(pid: u32) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn auto_resolve_ports(
+    state: State<'_, AppState>,
+    strategy: Option<String>,
+) -> Result<AutoResolveReport, String> {
+    let mode = strategy.unwrap_or_else(|| "smart".to_string());
+    doctor::auto_resolve_port_conflicts(&state, &mode)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_diagnostics(state: State<'_, AppState>) -> Result<Vec<DiagnosticIssue>, String> {
+    let _ = services::adopt_orphaned_devdock_processes(&state).await;
+    let cfg = state.config.read().await.clone();
+    let pids: HashSet<u32> = state
+        .processes
+        .read()
+        .await
+        .values()
+        .map(|p| p.pid)
+        .collect();
+    tokio::task::spawn_blocking(move || doctor::run_stack_diagnostics(&cfg, &pids))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn fix_diagnostic_issue(
+    state: State<'_, AppState>,
+    issue_id: String,
+) -> Result<String, String> {
+    doctor::fix_diagnostic_issue(&state, &issue_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn auto_fix_all_issues(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    doctor::auto_fix_all_issues(&state)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn get_system_telemetry(state: State<'_, AppState>) -> Result<SystemTelemetry, String> {
     let cfg = state.config.read().await.clone();
     tokio::task::spawn_blocking(move || doctor::get_system_telemetry(&cfg))
@@ -556,6 +602,8 @@ pub fn run() {
             let app_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let state = app_handle.state::<AppState>();
+                // Adopt any DevDock services that survived an app restart or upgrade
+                let _ = services::adopt_orphaned_devdock_processes(&state).await;
                 let cfg = state.config.read().await.clone();
                 let _ = shims::regenerate_shims(&cfg);
                 if cfg.auto_start_services {
@@ -652,6 +700,10 @@ pub fn run() {
             trust_root_ca,
             scan_ports,
             kill_port_process,
+            auto_resolve_ports,
+            run_diagnostics,
+            fix_diagnostic_issue,
+            auto_fix_all_issues,
             get_system_telemetry,
             sync_windows_path,
             get_env_overview,
