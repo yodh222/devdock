@@ -662,8 +662,9 @@ export default function App() {
             {activeTab === "databases" && (
               <DatabasesPage
                 mariadbService={services.find((s) => s.id === "mariadb")}
-                onStartMariaDb={() => handleStartService("mariadb")}
-                onInstallMariaDb={() => handleInstallRecommended("mariadb")}
+                postgresService={services.find((s) => s.id === "postgres")}
+                onStartService={handleStartService}
+                onInstallRuntime={handleInstallRecommended}
                 onOpenDbManager={() => setDbModalOpen(true)}
                 onOpenExternal={safeOpenExternal}
                 onNotify={notify}
