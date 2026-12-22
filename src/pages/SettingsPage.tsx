@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   FolderOpen,
   Moon,
@@ -34,6 +34,11 @@ export function SettingsPage({
   const [draft, setDraft] = useState<AppConfig>(config);
   const [saving, setSaving] = useState(false);
 
+  // Keep draft synchronized when external config changes (e.g. runtime switch or linked sites)
+  useEffect(() => {
+    setDraft(config);
+  }, [config]);
+
   const handleBrowse = async () => {
     const picked = await api.pickFolder(draft.projectsDir);
     if (picked) {
@@ -44,7 +49,11 @@ export function SettingsPage({
   const handleSave = async () => {
     setSaving(true);
     try {
-      await onSaveConfig(draft);
+      await onSaveConfig({
+        ...draft,
+        projectsDir: draft.projectsDir.trim(),
+        domainSuffix: draft.domainSuffix.trim().replace(/^\.+/, ""),
+      });
     } finally {
       setSaving(false);
     }
@@ -234,16 +243,22 @@ export function SettingsPage({
               </label>
               <input
                 type="number"
+                min={1}
+                max={65535}
                 value={draft.ports[key]}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const raw = parseInt(e.target.value, 10);
+                  const clamped = Number.isFinite(raw)
+                    ? Math.max(1, Math.min(65535, raw))
+                    : 1;
                   setDraft({
                     ...draft,
                     ports: {
                       ...draft.ports,
-                      [key]: Number(e.target.value) || 0,
+                      [key]: clamped,
                     },
-                  })
-                }
+                  });
+                }}
                 className="w-full px-2.5 py-1.5 rounded-lg text-xs font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
