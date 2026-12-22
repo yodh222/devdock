@@ -1,6 +1,7 @@
 export type NavTab =
   | "overview"
   | "runtimes"
+  | "databases"
   | "env"
   | "sites"
   | "php"
@@ -221,6 +222,21 @@ export interface AppUpdateProgressEvent {
   totalBytes: number;
   percent: number;
   message: string;
+}
+
+export interface DatabaseInfo {
+  name: string;
+  tablesCount: number;
+  sizeMb: number;
+  isSystem: boolean;
+}
+
+export interface BackupFileInfo {
+  filename: string;
+  dbName: string;
+  path: string;
+  sizeBytes: number;
+  modifiedAt: string;
 }
 
 export interface ToastItem {
