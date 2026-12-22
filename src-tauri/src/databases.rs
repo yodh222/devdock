@@ -18,6 +18,8 @@ const SYSTEM_DATABASES: &[&str] = &[
     "sys",
 ];
 
+const PG_SYSTEM_DATABASES: &[&str] = &["postgres", "template0", "template1"];
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseInfo {
@@ -25,6 +27,7 @@ pub struct DatabaseInfo {
     pub tables_count: u64,
     pub size_mb: f64,
     pub is_system: bool,
+    pub engine: String, // "mariadb" | "postgres"
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -32,6 +35,7 @@ pub struct DatabaseInfo {
 pub struct BackupFileInfo {
     pub filename: String,
     pub db_name: String,
+    pub engine: String, // "mariadb" | "postgres"
     pub path: String,
     pub size_bytes: u64,
     pub modified_at: String,
@@ -66,6 +70,238 @@ pub fn is_system_database(name: &str) -> bool {
     SYSTEM_DATABASES
         .iter()
         .any(|s| s.eq_ignore_ascii_case(name.trim()))
+}
+
+pub fn is_postgres_system_database(name: &str) -> bool {
+    PG_SYSTEM_DATABASES
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name.trim()))
+}
+
+fn find_psql_client(cfg: &AppConfig) -> Result<PathBuf> {
+    find_tool_executable(cfg, "postgres", &["psql.exe"]).ok_or_else(|| {
+        anyhow!("PostgreSQL CLI (`psql.exe`) not found. Install PostgreSQL in Runtimes first.")
+    })
+}
+
+fn find_pg_dump_client(cfg: &AppConfig) -> Result<PathBuf> {
+    find_tool_executable(cfg, "postgres", &["pg_dump.exe"]).ok_or_else(|| {
+        anyhow!("PostgreSQL dump CLI (`pg_dump.exe`) not found. Install PostgreSQL in Runtimes first.")
+    })
+}
+
+fn run_psql_query(cfg: &AppConfig, db: &str, sql: &str) -> Result<String> {
+    let exe = find_psql_client(cfg)?;
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "-h",
+        "127.0.0.1",
+        "-p",
+        &cfg.ports.postgres.to_string(),
+        "-U",
+        "postgres",
+        "-d",
+        db,
+        "-t",
+        "-A",
+        "-F",
+        "\t",
+        "-c",
+        sql,
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd
+        .output()
+        .context("Failed to execute PostgreSQL CLI (`psql.exe`)")?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(anyhow!("PostgreSQL query failed: {}", stderr.trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+pub fn list_postgres_databases(cfg: &AppConfig) -> Result<Vec<DatabaseInfo>> {
+    let sql = "SELECT datname, ROUND(pg_database_size(datname) / 1048576.0, 2) FROM pg_database WHERE datistemplate = false ORDER BY datname;";
+    let raw = run_psql_query(cfg, "postgres", sql)?;
+    let mut dbs = Vec::new();
+    for line in raw.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.is_empty() || parts[0].trim().is_empty() {
+            continue;
+        }
+        let name = parts[0].trim().to_string();
+        let size_mb = parts
+            .get(1)
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let is_system = is_postgres_system_database(&name);
+        dbs.push(DatabaseInfo {
+            name,
+            tables_count: 0,
+            size_mb,
+            is_system,
+            engine: "postgres".to_string(),
+        });
+    }
+    dbs.sort_by(|a, b| a.is_system.cmp(&b.is_system).then(a.name.cmp(&b.name)));
+    Ok(dbs)
+}
+
+pub fn create_postgres_database(cfg: &AppConfig, name: &str) -> Result<String> {
+    let db = validate_db_name(name)?;
+    if is_postgres_system_database(&db) {
+        return Err(anyhow!("Cannot create reserved PostgreSQL database '{}'.", db));
+    }
+    let sql = format!("CREATE DATABASE \"{}\" WITH ENCODING 'UTF8';", db);
+    run_psql_query(cfg, "postgres", &sql)?;
+    append_devdock_log("INFO", &format!("Created PostgreSQL database '{}'", db));
+    Ok(format!("PostgreSQL database '{}' created (UTF8).", db))
+}
+
+pub fn drop_postgres_database(cfg: &AppConfig, name: &str) -> Result<String> {
+    let db = validate_db_name(name)?;
+    if is_postgres_system_database(&db) {
+        return Err(anyhow!(
+            "Refusing to drop critical PostgreSQL database '{}'.",
+            db
+        ));
+    }
+    let terminate = format!(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{}' AND pid <> pg_backend_pid();",
+        db
+    );
+    let _ = run_psql_query(cfg, "postgres", &terminate);
+    let sql = format!("DROP DATABASE IF EXISTS \"{}\";", db);
+    run_psql_query(cfg, "postgres", &sql)?;
+    append_devdock_log("WARN", &format!("Dropped PostgreSQL database '{}'", db));
+    Ok(format!("PostgreSQL database '{}' deleted.", db))
+}
+
+pub fn backup_postgres_database(cfg: &AppConfig, name: &str) -> Result<BackupFileInfo> {
+    let db = validate_db_name(name)?;
+    let exe = find_pg_dump_client(cfg)?;
+    let dir = backups_dir();
+    fs::create_dir_all(&dir)?;
+
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let filename = format!("pg__{}__{}.sql", db, ts);
+    let out_path = dir.join(&filename);
+    let out_file = File::create(&out_path)?;
+
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "-h",
+        "127.0.0.1",
+        "-p",
+        &cfg.ports.postgres.to_string(),
+        "-U",
+        "postgres",
+        "--clean",
+        "--if-exists",
+        &db,
+    ])
+    .stdout(Stdio::from(out_file));
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let out = cmd.output().context("Failed to execute pg_dump")?;
+    if !out.status.success() {
+        let _ = fs::remove_file(&out_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(anyhow!("PostgreSQL backup failed: {}", stderr.trim()));
+    }
+
+    let size_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+    append_devdock_log(
+        "INFO",
+        &format!("Backed up PostgreSQL database '{}' -> {}", db, filename),
+    );
+
+    Ok(BackupFileInfo {
+        filename,
+        db_name: db,
+        engine: "postgres".to_string(),
+        path: out_path.to_string_lossy().to_string(),
+        size_bytes,
+        modified_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    })
+}
+
+pub fn restore_postgres_sql_file(
+    cfg: &AppConfig,
+    db_name: &str,
+    sql_path_str: &str,
+) -> Result<String> {
+    let db = validate_db_name(db_name)?;
+    if is_postgres_system_database(&db) {
+        return Err(anyhow!(
+            "Refusing to restore SQL into system PostgreSQL database '{}'.",
+            db
+        ));
+    }
+    let sql_path = PathBuf::from(sql_path_str.trim());
+    if !sql_path.is_file() {
+        return Err(anyhow!("SQL file not found: {}", sql_path.display()));
+    }
+    let ext = sql_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "sql" {
+        return Err(anyhow!("Only .sql dump files can be restored."));
+    }
+
+    // Best-effort ensure target database exists
+    let _ = create_postgres_database(cfg, &db);
+
+    let exe = find_psql_client(cfg)?;
+    let input_file = File::open(&sql_path)
+        .with_context(|| format!("Cannot open SQL file {}", sql_path.display()))?;
+
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "-h",
+        "127.0.0.1",
+        "-p",
+        &cfg.ports.postgres.to_string(),
+        "-U",
+        "postgres",
+        "-d",
+        &db,
+    ])
+    .stdin(Stdio::from(input_file));
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let out = cmd.output().context("Failed to execute PostgreSQL restore")?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(anyhow!("PostgreSQL restore failed: {}", stderr.trim()));
+    }
+
+    append_devdock_log(
+        "INFO",
+        &format!("Restored {} into PostgreSQL database '{}'", sql_path.display(), db),
+    );
+    Ok(format!(
+        "Imported '{}' into PostgreSQL database '{}' successfully!",
+        sql_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "dump.sql".to_string()),
+        db
+    ))
 }
 
 fn find_mysql_client(cfg: &AppConfig) -> Result<PathBuf> {
@@ -135,6 +371,7 @@ pub fn list_mariadb_databases(cfg: &AppConfig) -> Result<Vec<DatabaseInfo>> {
             tables_count,
             size_mb,
             is_system,
+            engine: "mariadb".to_string(),
         });
     }
 
@@ -219,6 +456,7 @@ pub fn backup_mariadb_database(cfg: &AppConfig, name: &str) -> Result<BackupFile
     Ok(BackupFileInfo {
         filename,
         db_name: db,
+        engine: "mariadb".to_string(),
         path: out_path.to_string_lossy().to_string(),
         size_bytes,
         modified_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -245,12 +483,26 @@ pub fn list_db_backups() -> Vec<BackupFileInfo> {
                 continue;
             }
             let filename = entry.file_name().to_string_lossy().to_string();
-            let db_name = filename
-                .split("__")
-                .next()
-                .unwrap_or(&filename)
-                .trim_end_matches(".sql")
-                .to_string();
+            let (engine, db_name) = if let Some(rest) = filename.strip_prefix("pg__") {
+                (
+                    "postgres".to_string(),
+                    rest.split("__")
+                        .next()
+                        .unwrap_or(rest)
+                        .trim_end_matches(".sql")
+                        .to_string(),
+                )
+            } else {
+                (
+                    "mariadb".to_string(),
+                    filename
+                        .split("__")
+                        .next()
+                        .unwrap_or(&filename)
+                        .trim_end_matches(".sql")
+                        .to_string(),
+                )
+            };
             let meta = fs::metadata(&p).ok();
             let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
             let modified_at = meta
@@ -264,6 +516,7 @@ pub fn list_db_backups() -> Vec<BackupFileInfo> {
             items.push(BackupFileInfo {
                 filename,
                 db_name,
+                engine,
                 path: p.to_string_lossy().to_string(),
                 size_bytes,
                 modified_at,
@@ -523,6 +776,11 @@ mod tests {
         assert!(is_system_database("performance_schema"));
         assert!(is_system_database("sys"));
         assert!(!is_system_database("my_app"));
+
+        assert!(is_postgres_system_database("postgres"));
+        assert!(is_postgres_system_database("TEMPLATE0"));
+        assert!(is_postgres_system_database("template1"));
+        assert!(!is_postgres_system_database("my_pg_app"));
     }
 
     #[test]
