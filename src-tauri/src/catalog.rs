@@ -1,4 +1,5 @@
-use crate::config::{AppConfig, compare_versions_desc, list_installed_versions};
+use crate::config::{AppConfig, compare_versions_desc, list_installed_versions, validate_safe_segment};
+use crate::downloader::validate_download_url;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::Duration;
@@ -467,6 +468,11 @@ pub fn build_runtime_views(catalog: &[CatalogTool], cfg: &AppConfig) -> Vec<Runt
 
 fn merge_releases(tool: &mut CatalogTool, incoming: Vec<RuntimeRelease>, updated: &mut Vec<String>) {
     for rel in incoming {
+        if validate_safe_segment("version", &rel.version).is_err()
+            || validate_download_url(&rel.download_url).is_err()
+        {
+            continue;
+        }
         if !tool.releases.iter().any(|r| r.version == rel.version) {
             updated.push(format!("{} {}", tool.name, rel.version));
             tool.releases.push(rel);
@@ -745,4 +751,51 @@ pub async fn refresh_catalog_from_upstream(catalog: &mut [CatalogTool]) -> Vec<S
     }
 
     updated_tools
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_merge_releases_filters_malicious_upstream_entries() {
+        let mut catalog = default_catalog();
+        let php = catalog.iter_mut().find(|t| t.id == "php").unwrap();
+        let initial_len = php.releases.len();
+        let mut updated = Vec::new();
+
+        merge_releases(
+            php,
+            vec![
+                RuntimeRelease {
+                    version: "../../evil".to_string(),
+                    label: "Evil".to_string(),
+                    download_url: "https://windows.php.net/evil.zip".to_string(),
+                    file_type: "zip".to_string(),
+                    recommended: false,
+                    size_hint: "1 MB".to_string(),
+                },
+                RuntimeRelease {
+                    version: "8.5.0".to_string(),
+                    label: "Insecure".to_string(),
+                    download_url: "http://evil.com/php.zip".to_string(),
+                    file_type: "zip".to_string(),
+                    recommended: false,
+                    size_hint: "1 MB".to_string(),
+                },
+                RuntimeRelease {
+                    version: "8.5.1".to_string(),
+                    label: "Valid".to_string(),
+                    download_url: "https://windows.php.net/php-8.5.1.zip".to_string(),
+                    file_type: "zip".to_string(),
+                    recommended: true,
+                    size_hint: "32 MB".to_string(),
+                },
+            ],
+            &mut updated,
+        );
+
+        assert_eq!(php.releases.len(), initial_len + 1);
+        assert_eq!(updated, vec!["PHP 8.5.1"]);
+    }
 }
