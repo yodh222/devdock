@@ -20,6 +20,8 @@ import type { NavTab } from "../types";
 interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
+  appVersion: string;
+  appUpdateAvailable: boolean;
   runningCount: number;
   installedServiceCount: number;
   updatesCount: number;
@@ -36,6 +38,8 @@ interface SidebarProps {
 export function Sidebar({
   activeTab,
   onSelectTab,
+  appVersion,
+  appUpdateAvailable,
   runningCount,
   installedServiceCount,
   updatesCount,
@@ -85,7 +89,13 @@ export function Sidebar({
       badgeTone: "red",
     },
     { id: "logs", label: "Live Logs", icon: FileText },
-    { id: "settings", label: "Settings", icon: Settings },
+    {
+      id: "settings",
+      label: "Settings",
+      icon: Settings,
+      badge: appUpdateAvailable ? "Update" : undefined,
+      badgeTone: "emerald",
+    },
   ];
 
   return (
@@ -106,7 +116,7 @@ export function Sidebar({
               DevDock
             </div>
             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              v1.2.1 · Rust Core
+              v{appVersion || "1.3.0"} · Rust Core
             </div>
           </div>
         </div>
