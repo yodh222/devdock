@@ -120,14 +120,20 @@ export const api = {
     invoke<string>("read_log", { logId, maxLines }),
   clearLog: (logId: string) => invoke<void>("clear_log", { logId }),
 
-  listDatabases: () => invoke<DatabaseInfo[]>("list_databases"),
-  createDatabase: (name: string) => invoke<string>("create_database", { name }),
-  dropDatabase: (name: string) => invoke<string>("drop_database", { name }),
-  backupDatabase: (name: string) =>
-    invoke<BackupFileInfo>("backup_database", { name }),
+  listDatabases: (engine: "mariadb" | "postgres" = "mariadb") =>
+    invoke<DatabaseInfo[]>("list_databases", { engine }),
+  createDatabase: (name: string, engine: "mariadb" | "postgres" = "mariadb") =>
+    invoke<string>("create_database", { name, engine }),
+  dropDatabase: (name: string, engine: "mariadb" | "postgres" = "mariadb") =>
+    invoke<string>("drop_database", { name, engine }),
+  backupDatabase: (name: string, engine: "mariadb" | "postgres" = "mariadb") =>
+    invoke<BackupFileInfo>("backup_database", { name, engine }),
   listDbBackups: () => invoke<BackupFileInfo[]>("list_db_backups"),
-  restoreDbBackup: (dbName: string, sqlPath: string) =>
-    invoke<string>("restore_db_backup", { dbName, sqlPath }),
+  restoreDbBackup: (
+    dbName: string,
+    sqlPath: string,
+    engine: "mariadb" | "postgres" = "mariadb"
+  ) => invoke<string>("restore_db_backup", { dbName, sqlPath, engine }),
   deleteDbBackup: (filename: string) =>
     invoke<void>("delete_db_backup", { filename }),
   getBackupsDir: () => invoke<string>("get_backups_dir"),
