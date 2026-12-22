@@ -177,6 +177,10 @@ pub fn tmp_dir() -> PathBuf {
     app_data_dir().join("tmp")
 }
 
+pub fn backups_dir() -> PathBuf {
+    app_data_dir().join("backups")
+}
+
 pub fn config_path() -> PathBuf {
     app_data_dir().join("config.json")
 }
@@ -200,6 +204,7 @@ pub fn ensure_directories(cfg: &AppConfig) -> Result<()> {
         logs_dir(),
         tmp_dir(),
         tmp_dir().join("nginx"),
+        backups_dir(),
         app_data_dir().join("shims"),
         PathBuf::from(&cfg.projects_dir),
     ];
