@@ -65,8 +65,12 @@ export function LogsPage({ onNotify }: LogsPageProps) {
   };
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(displayed);
-    onNotify("info", "Copied log to clipboard");
+    try {
+      await navigator.clipboard.writeText(displayed);
+      onNotify("info", "Copied log to clipboard");
+    } catch (e) {
+      onNotify("error", "Clipboard write failed", String(e));
+    }
   };
 
   return (
