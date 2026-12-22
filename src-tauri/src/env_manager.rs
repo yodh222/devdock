@@ -364,6 +364,57 @@ pub fn update_user_path_entries(entries: Vec<String>) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const RUN_VALUE_NAME: &str = "DevDock";
+
+/// Checks whether DevDock is registered to launch automatically when Windows starts.
+#[cfg(target_os = "windows")]
+pub fn get_windows_startup_enabled() -> bool {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(run_key) = hkcu.open_subkey_with_flags(RUN_KEY_PATH, KEY_READ) else {
+        return false;
+    };
+    run_key
+        .get_value::<String, _>(RUN_VALUE_NAME)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_windows_startup_enabled() -> bool {
+    false
+}
+
+/// Registers or removes DevDock from Windows User Startup (`HKCU\...\Run`, no UAC required).
+#[cfg(target_os = "windows")]
+pub fn set_windows_startup_enabled(enable: bool) -> Result<()> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (run_key, _) = hkcu
+        .create_subkey_with_flags(RUN_KEY_PATH, KEY_WRITE)
+        .context("Failed to open Windows Startup registry key")?;
+
+    if enable {
+        let exe = std::env::current_exe()
+            .context("Failed to locate current DevDock executable path")?;
+        let cmd = format!("\"{}\"", exe.to_string_lossy());
+        run_key
+            .set_value(RUN_VALUE_NAME, &cmd)
+            .context("Failed to register DevDock in Windows Startup")?;
+        append_devdock_log("INFO", &format!("Enabled Windows Startup: {}", cmd));
+    } else {
+        let _ = run_key.delete_value(RUN_VALUE_NAME);
+        append_devdock_log("INFO", "Disabled Windows Startup for DevDock");
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_windows_startup_enabled(_enable: bool) -> Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
