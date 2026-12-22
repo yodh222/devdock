@@ -1,6 +1,6 @@
 [package]
 name = "devdock"
-version = "1.4.0"
+version = "1.4.1"
 description = "DevDock — Modern, minimalist, Rust-powered local web development environment"
 authors = ["DevDock"]
 edition = "2021"

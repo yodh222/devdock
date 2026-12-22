@@ -276,7 +276,7 @@ pub async fn quick_create_project(
         "wordpress" => {
             append_devdock_log("INFO", &format!("Downloading WordPress for '{}'", clean_name));
             let client = reqwest::Client::builder()
-                .user_agent("DevDock/1.4.0")
+                .user_agent("DevDock/1.4.1")
                 .connect_timeout(Duration::from_secs(15))
                 .read_timeout(Duration::from_secs(60))
                 .build()?;
