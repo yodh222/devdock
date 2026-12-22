@@ -56,9 +56,12 @@ pub fn scan_ports(cfg: &AppConfig, managed_pids: &HashSet<u32>) -> Vec<PortEntry
     target_ports.insert(cfg.ports.https, "HTTPS (SSL Web Server)".to_string());
     target_ports.insert(cfg.ports.php_cgi, "PHP-CGI".to_string());
     target_ports.insert(cfg.ports.mariadb, "MariaDB / MySQL".to_string());
+    target_ports.insert(cfg.ports.postgres, "PostgreSQL".to_string());
     target_ports.insert(cfg.ports.redis, "Redis".to_string());
     target_ports.insert(cfg.ports.mailpit_http, "Mailpit Web UI".to_string());
     target_ports.insert(cfg.ports.mailpit_smtp, "Mailpit SMTP".to_string());
+    target_ports.insert(cfg.ports.adminer, "Adminer Web UI".to_string());
+    target_ports.insert(cfg.ports.phpmyadmin, "phpMyAdmin Web UI".to_string());
 
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);
@@ -142,6 +145,9 @@ pub fn scan_ports(cfg: &AppConfig, managed_pids: &HashSet<u32>) -> Vec<PortEntry
 pub fn kill_process_by_pid(pid: u32) -> Result<String> {
     if pid <= 4 {
         return Err(anyhow!("Refusing to terminate critical Windows system PID {}", pid));
+    }
+    if pid == std::process::id() {
+        return Err(anyhow!("Refusing to terminate DevDock's own process (PID {})", pid));
     }
     #[cfg(target_os = "windows")]
     {
@@ -269,7 +275,71 @@ pub fn list_php_extensions(cfg: &AppConfig) -> Result<Vec<PhpExtension>> {
     Ok(exts)
 }
 
+fn validate_php_ext_name(ext_name: &str) -> Result<String> {
+    let trimmed = ext_name.trim().to_lowercase();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(anyhow!("Invalid PHP extension name: '{}'", ext_name));
+    }
+    Ok(trimmed)
+}
+
+fn validate_php_ini_value(key: &str, val: &str) -> Result<String> {
+    let trimmed = val.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return Err(anyhow!("Invalid value length for {}", key));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c == ';' || c == '=' || c == '"' || c == '\'') {
+        return Err(anyhow!("Value for {} contains forbidden characters", key));
+    }
+    match key {
+        "memory_limit" | "upload_max_filesize" | "post_max_size" => {
+            if trimmed == "-1" {
+                return Ok(trimmed.to_string());
+            }
+            let (num_part, suffix) = match trimmed.chars().last() {
+                Some(c) if matches!(c, 'K' | 'k' | 'M' | 'm' | 'G' | 'g') => {
+                    (&trimmed[..trimmed.len() - 1], true)
+                }
+                _ => (trimmed, false),
+            };
+            if num_part.is_empty() || !num_part.chars().all(|c| c.is_ascii_digit()) {
+                return Err(anyhow!(
+                    "Invalid size '{}' for {} (expected e.g. 512M, 128M, or -1)",
+                    trimmed,
+                    key
+                ));
+            }
+            let _ = suffix;
+        }
+        "max_execution_time" => {
+            if trimmed.parse::<u32>().is_err() {
+                return Err(anyhow!(
+                    "Invalid max_execution_time '{}' (expected non-negative integer seconds)",
+                    trimmed
+                ));
+            }
+        }
+        "display_errors" => {
+            let lower = trimmed.to_lowercase();
+            if !matches!(lower.as_str(), "on" | "off" | "1" | "0" | "stderr" | "stdout") {
+                return Err(anyhow!(
+                    "Invalid display_errors '{}' (expected On, Off, 1, 0, stderr, or stdout)",
+                    trimmed
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(trimmed.to_string())
+}
+
 pub fn toggle_php_extension(cfg: &AppConfig, ext_name: &str, enable: bool) -> Result<()> {
+    let target_key = validate_php_ext_name(ext_name)?;
     let root = active_tool_root(cfg, "php")
         .ok_or_else(|| anyhow!("No active PHP runtime installed."))?;
     let ini_path = root.join("php.ini");
@@ -277,9 +347,8 @@ pub fn toggle_php_extension(cfg: &AppConfig, ext_name: &str, enable: bool) -> Re
         return Err(anyhow!("php.ini not found at {}", ini_path.display()));
     }
 
-    let is_zend = ext_name == "opcache" || ext_name == "xdebug";
+    let is_zend = target_key == "opcache" || target_key == "xdebug";
     let directive = if is_zend { "zend_extension" } else { "extension" };
-    let target_key = ext_name.to_lowercase();
 
     let content = fs::read_to_string(&ini_path)?;
     let mut found = false;
@@ -365,11 +434,11 @@ pub fn update_php_ini_settings(cfg: &AppConfig, settings: PhpIniSettings) -> Res
     let content = fs::read_to_string(&ini_path)?;
 
     let updates = [
-        ("memory_limit", settings.memory_limit),
-        ("upload_max_filesize", settings.upload_max_filesize),
-        ("post_max_size", settings.post_max_size),
-        ("max_execution_time", settings.max_execution_time),
-        ("display_errors", settings.display_errors),
+        ("memory_limit", validate_php_ini_value("memory_limit", &settings.memory_limit)?),
+        ("upload_max_filesize", validate_php_ini_value("upload_max_filesize", &settings.upload_max_filesize)?),
+        ("post_max_size", validate_php_ini_value("post_max_size", &settings.post_max_size)?),
+        ("max_execution_time", validate_php_ini_value("max_execution_time", &settings.max_execution_time)?),
+        ("display_errors", validate_php_ini_value("display_errors", &settings.display_errors)?),
     ];
 
     let mut seen: HashSet<&str> = HashSet::new();
@@ -401,4 +470,31 @@ pub fn update_php_ini_settings(cfg: &AppConfig, settings: PhpIniSettings) -> Res
     fs::write(&ini_path, lines.join("\r\n"))?;
     append_devdock_log("INFO", "Updated php.ini tuning settings");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_kill_process_blocks_system_and_self_pid() {
+        assert!(kill_process_by_pid(0).is_err());
+        assert!(kill_process_by_pid(4).is_err());
+        assert!(kill_process_by_pid(std::process::id()).is_err());
+    }
+
+    #[test]
+    fn test_php_extension_and_ini_validation_blocks_injection() {
+        assert!(validate_php_ext_name("pdo_mysql").is_ok());
+        assert!(validate_php_ext_name("curl\r\nauto_prepend_file=evil.php").is_err());
+        assert!(validate_php_ext_name("../evil").is_err());
+
+        assert!(validate_php_ini_value("memory_limit", "512M").is_ok());
+        assert!(validate_php_ini_value("memory_limit", "-1").is_ok());
+        assert!(validate_php_ini_value("memory_limit", "512M\nauto_prepend_file=x").is_err());
+        assert!(validate_php_ini_value("max_execution_time", "120").is_ok());
+        assert!(validate_php_ini_value("max_execution_time", "-5").is_err());
+        assert!(validate_php_ini_value("display_errors", "On").is_ok());
+        assert!(validate_php_ini_value("display_errors", "On; evil").is_err());
+    }
 }
