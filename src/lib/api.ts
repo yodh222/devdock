@@ -6,6 +6,8 @@ import type {
   AppUpdateInfo,
   AppUpdateProgressEvent,
   AutoResolveReport,
+  BackupFileInfo,
+  DatabaseInfo,
   DiagnosticIssue,
   DownloadProgressEvent,
   EnvOverview,
@@ -117,6 +119,38 @@ export const api = {
   readLog: (logId: string, maxLines = 250) =>
     invoke<string>("read_log", { logId, maxLines }),
   clearLog: (logId: string) => invoke<void>("clear_log", { logId }),
+
+  listDatabases: () => invoke<DatabaseInfo[]>("list_databases"),
+  createDatabase: (name: string) => invoke<string>("create_database", { name }),
+  dropDatabase: (name: string) => invoke<string>("drop_database", { name }),
+  backupDatabase: (name: string) =>
+    invoke<BackupFileInfo>("backup_database", { name }),
+  listDbBackups: () => invoke<BackupFileInfo[]>("list_db_backups"),
+  restoreDbBackup: (dbName: string, sqlPath: string) =>
+    invoke<string>("restore_db_backup", { dbName, sqlPath }),
+  deleteDbBackup: (filename: string) =>
+    invoke<void>("delete_db_backup", { filename }),
+  getBackupsDir: () => invoke<string>("get_backups_dir"),
+  autoWireProjectEnv: (
+    projectPath: string,
+    siteUrl: string,
+    dbName?: string | null
+  ) =>
+    invoke<string>("auto_wire_project_env", {
+      projectPath,
+      siteUrl,
+      dbName: dbName ?? null,
+    }),
+
+  pickSqlFile: async (): Promise<string | null> => {
+    const selected = await openDialog({
+      directory: false,
+      multiple: false,
+      title: "Select SQL Dump File (.sql)",
+      filters: [{ name: "SQL Dump", extensions: ["sql"] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
 
   pickFolder: async (defaultPath?: string): Promise<string | null> => {
     const selected = await openDialog({
