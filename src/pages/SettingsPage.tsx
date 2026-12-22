@@ -333,6 +333,7 @@ export function SettingsPage({
           [
             ["autoVhosts", "Auto-generate Virtual Hosts for project folders"],
             ["autoSsl", "Enable local HTTPS SSL certificates by default"],
+            ["launchAtStartup", "Launch DevDock automatically when Windows starts"],
             ["autoStartServices", "Automatically start services when DevDock opens"],
             ["autoResolveConflicts", "Auto-resolve port conflicts & stale locks before starting services"],
             ["minimizeToTray", "Minimize to Windows System Tray on window close"],
