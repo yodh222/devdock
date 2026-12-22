@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppConfig,
+  AppUpdateInfo,
+  AppUpdateProgressEvent,
   DownloadProgressEvent,
   EnvOverview,
   LogFileInfo,
@@ -23,6 +25,10 @@ export const isTauri = () =>
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
   getAppDataPath: () => invoke<string>("get_app_data_path"),
+  getAppVersion: () => invoke<string>("get_app_version"),
+  checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
+  installAppUpdate: (silent = false) =>
+    invoke<string>("install_app_update", { silent }),
   updateConfig: (config: AppConfig) =>
     invoke<AppConfig>("update_config", { config }),
 
@@ -124,6 +130,22 @@ export const api = {
 
   onCatalogUpdated: (handler: (count: number) => void): Promise<UnlistenFn> => {
     return listen<number>("catalog-updated", (e) => handler(e.payload));
+  },
+
+  onAppUpdateAvailable: (
+    handler: (info: AppUpdateInfo) => void
+  ): Promise<UnlistenFn> => {
+    return listen<AppUpdateInfo>("app-update-available", (e) =>
+      handler(e.payload)
+    );
+  },
+
+  onAppUpdateProgress: (
+    handler: (ev: AppUpdateProgressEvent) => void
+  ): Promise<UnlistenFn> => {
+    return listen<AppUpdateProgressEvent>("app-update-progress", (e) =>
+      handler(e.payload)
+    );
   },
 };
 
