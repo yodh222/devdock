@@ -1,5 +1,6 @@
 mod catalog;
 mod config;
+mod databases;
 mod doctor;
 mod downloader;
 mod env_manager;
@@ -14,6 +15,7 @@ mod vhosts;
 
 use catalog::{RuntimeToolView, build_runtime_views, refresh_catalog_from_upstream};
 use config::{AppConfig, app_data_dir, append_devdock_log, ensure_directories, save_config};
+use databases::{BackupFileInfo, DatabaseInfo};
 use doctor::{
     AutoResolveReport, DiagnosticIssue, PhpExtension, PhpIniSettings, PortEntry, SystemTelemetry,
 };
@@ -601,6 +603,95 @@ async fn clear_log(log_id: String) -> Result<(), String> {
     logs::clear_log(&log_id).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn list_databases(state: State<'_, AppState>) -> Result<Vec<DatabaseInfo>, String> {
+    let cfg = state.config.read().await.clone();
+    tokio::task::spawn_blocking(move || databases::list_mariadb_databases(&cfg))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn create_database(state: State<'_, AppState>, name: String) -> Result<String, String> {
+    let cfg = state.config.read().await.clone();
+    tokio::task::spawn_blocking(move || databases::create_mariadb_database(&cfg, &name))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn drop_database(state: State<'_, AppState>, name: String) -> Result<String, String> {
+    let cfg = state.config.read().await.clone();
+    tokio::task::spawn_blocking(move || databases::drop_mariadb_database(&cfg, &name))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn backup_database(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<BackupFileInfo, String> {
+    let cfg = state.config.read().await.clone();
+    tokio::task::spawn_blocking(move || databases::backup_mariadb_database(&cfg, &name))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_db_backups() -> Result<Vec<BackupFileInfo>, String> {
+    tokio::task::spawn_blocking(databases::list_db_backups)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn restore_db_backup(
+    state: State<'_, AppState>,
+    db_name: String,
+    sql_path: String,
+) -> Result<String, String> {
+    let cfg = state.config.read().await.clone();
+    tokio::task::spawn_blocking(move || {
+        databases::restore_mariadb_sql_file(&cfg, &db_name, &sql_path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_db_backup(filename: String) -> Result<(), String> {
+    databases::delete_db_backup(&filename).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_backups_dir() -> Result<String, String> {
+    let dir = config::backups_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn auto_wire_project_env(
+    state: State<'_, AppState>,
+    project_path: String,
+    site_url: String,
+    db_name: Option<String>,
+) -> Result<String, String> {
+    let cfg = state.config.read().await.clone();
+    tokio::task::spawn_blocking(move || {
+        databases::auto_wire_project_env(&cfg, &project_path, &site_url, db_name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app_state = AppState::new();
@@ -750,6 +841,15 @@ pub fn run() {
             list_logs,
             read_log,
             clear_log,
+            list_databases,
+            create_database,
+            drop_database,
+            backup_database,
+            list_db_backups,
+            restore_db_backup,
+            delete_db_backup,
+            get_backups_dir,
+            auto_wire_project_env,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DevDock");
