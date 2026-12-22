@@ -524,7 +524,10 @@ pub fn find_next_free_port(preferred: u16, used_ports: &HashSet<u16>) -> Option<
         if candidate < 1024 || used_ports.contains(&candidate) {
             continue;
         }
-        if TcpListener::bind(("127.0.0.1", candidate)).is_ok() {
+        if !crate::services::is_port_open(candidate)
+            && TcpListener::bind(("127.0.0.1", candidate)).is_ok()
+            && TcpListener::bind(("0.0.0.0", candidate)).is_ok()
+        {
             return Some(candidate);
         }
     }
@@ -601,6 +604,13 @@ pub async fn auto_resolve_port_conflicts(
     state: &AppState,
     strategy: &str,
 ) -> Result<AutoResolveReport> {
+    if !matches!(strategy, "smart" | "shift_only") {
+        return Err(anyhow!(
+            "Invalid auto-resolve strategy '{}'. Expected 'smart' or 'shift_only'.",
+            strategy
+        ));
+    }
+
     let adopted = crate::services::adopt_orphaned_devdock_processes(state).await;
 
     let cfg_snapshot = state.config.read().await.clone();
@@ -624,6 +634,7 @@ pub async fn auto_resolve_port_conflicts(
     let mut killed = Vec::new();
     let mut shifted = Vec::new();
     let mut unresolved = Vec::new();
+    let mut shifted_ports: HashSet<u16> = HashSet::new();
     let mut ports_changed = false;
 
     let shift_only = strategy == "shift_only";
@@ -641,6 +652,10 @@ pub async fn auto_resolve_port_conflicts(
                 "{} (PID {} on :{})",
                 conflict.process_name, conflict.pid, conflict.port
             ));
+            continue;
+        }
+
+        if !shifted_ports.insert(conflict.port) {
             continue;
         }
 
@@ -1156,5 +1171,26 @@ mod tests {
         assert_eq!(preferred_fallback_start(443), 8443);
         assert_eq!(preferred_fallback_start(3306), 3307);
         assert_eq!(preferred_fallback_start(9000), 9001);
+    }
+
+    #[test]
+    fn test_find_next_free_port_stress_50_blocked() {
+        let mut used = HashSet::new();
+        for p in 8080u16..8130u16 {
+            used.insert(p);
+        }
+        let found = find_next_free_port(80, &used).expect("should find free port past 50 blocked");
+        assert!(found >= 8130);
+        assert!(!used.contains(&found));
+    }
+
+    #[test]
+    fn test_reassign_port_updates_matching_service() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(reassign_port_in_config(&mut cfg, 80, 8080), Some("HTTP"));
+        assert_eq!(cfg.ports.http, 8080);
+        assert_eq!(reassign_port_in_config(&mut cfg, 3306, 3307), Some("MariaDB"));
+        assert_eq!(cfg.ports.mariadb, 3307);
+        assert_eq!(reassign_port_in_config(&mut cfg, 12345, 12346), None);
     }
 }
