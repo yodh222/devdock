@@ -63,20 +63,35 @@ async fn install_app_update(
     state: State<'_, AppState>,
     silent: Option<bool>,
 ) -> Result<String, String> {
-    let info = updater::check_for_app_update()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !info.update_available {
-        return Ok(format!(
-            "DevDock v{} is already up to date.",
-            info.current_version
-        ));
+    const UPDATE_LOCK_KEY: &str = "__devdock_app_update__";
+    {
+        let mut active = state.active_downloads.write().await;
+        if active.contains_key(UPDATE_LOCK_KEY) {
+            return Err("A DevDock update download is already in progress.".to_string());
+        }
+        active.insert(UPDATE_LOCK_KEY.to_string(), true);
     }
-    // Stop running services gracefully so installer can replace binaries cleanly
-    let _ = services::stop_all(&state).await;
-    updater::download_and_launch_update(&app, &info, silent.unwrap_or(false))
-        .await
-        .map_err(|e| e.to_string())
+
+    let result = async {
+        let info = updater::check_for_app_update()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !info.update_available {
+            return Ok(format!(
+                "DevDock v{} is already up to date.",
+                info.current_version
+            ));
+        }
+        // Stop running services gracefully so installer can replace binaries cleanly
+        let _ = services::stop_all(&state).await;
+        updater::download_and_launch_update(&app, &info, silent.unwrap_or(false))
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+
+    state.active_downloads.write().await.remove(UPDATE_LOCK_KEY);
+    result
 }
 
 #[tauri::command]
@@ -628,22 +643,35 @@ pub fn run() {
                         if info.update_available {
                             let _ = app_handle.emit("app-update-available", info.clone());
                             if cfg.update_mode == "auto" && info.download_url.is_some() {
-                                append_devdock_log(
-                                    "INFO",
-                                    &format!(
-                                        "Auto-update mode active: downloading DevDock v{}",
-                                        info.latest_version
-                                    ),
-                                );
-                                let _ = services::stop_all(&state).await;
-                                if let Err(e) =
-                                    updater::download_and_launch_update(&app_handle, &info, true)
-                                        .await
-                                {
+                                const UPDATE_LOCK_KEY: &str = "__devdock_app_update__";
+                                let acquired = {
+                                    let mut active = state.active_downloads.write().await;
+                                    if active.contains_key(UPDATE_LOCK_KEY) {
+                                        false
+                                    } else {
+                                        active.insert(UPDATE_LOCK_KEY.to_string(), true);
+                                        true
+                                    }
+                                };
+                                if acquired {
                                     append_devdock_log(
-                                        "ERROR",
-                                        &format!("Auto-update failed: {}", e),
+                                        "INFO",
+                                        &format!(
+                                            "Auto-update mode active: downloading DevDock v{}",
+                                            info.latest_version
+                                        ),
                                     );
+                                    let _ = services::stop_all(&state).await;
+                                    if let Err(e) =
+                                        updater::download_and_launch_update(&app_handle, &info, true)
+                                            .await
+                                    {
+                                        append_devdock_log(
+                                            "ERROR",
+                                            &format!("Auto-update failed: {}", e),
+                                        );
+                                    }
+                                    state.active_downloads.write().await.remove(UPDATE_LOCK_KEY);
                                 }
                             }
                         }
