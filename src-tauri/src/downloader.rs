@@ -1,15 +1,41 @@
 use crate::catalog::RuntimeRelease;
 use crate::config::{
     append_devdock_log, bin_dir, data_dir, save_config, tmp_dir, unwrap_single_subdir,
+    validate_safe_segment,
 };
 use crate::state::AppState;
 use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt;
 use serde::Serialize;
 use std::fs::{self, File};
-use std::io::Write;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+
+const MAX_ARCHIVE_ENTRIES: usize = 50_000;
+const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB safety cap
+
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub fn validate_download_url(url: &str) -> Result<()> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err(anyhow!(
+            "Refusing to download from non-HTTPS URL: {}",
+            trimmed
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(anyhow!("Download URL contains invalid characters."));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +59,10 @@ pub async fn install_runtime(
     tool_id: String,
     release: RuntimeRelease,
 ) -> Result<()> {
+    validate_safe_segment("tool_id", &tool_id)?;
+    validate_safe_segment("version", &release.version)?;
+    validate_download_url(&release.download_url)?;
+
     let key = format!("{}:{}", tool_id, release.version);
     {
         let mut active = state.active_downloads.write().await;
@@ -99,7 +129,9 @@ async fn do_install(
     );
 
     let client = reqwest::Client::builder()
-        .user_agent("DevDock/1.0 (Windows NT 10.0; Win64; x64)")
+        .user_agent("DevDock/1.3 (Windows NT 10.0; Win64; x64)")
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
         .build()?;
 
     let resp = client
@@ -125,6 +157,7 @@ async fn do_install(
         _ => "zip",
     };
     let tmp_file_path = tmp_dir().join(format!("{}-{}.{}", tool_id, release.version, ext));
+    let _tmp_guard = TempFileGuard(tmp_file_path.clone());
 
     let mut file = File::create(&tmp_file_path)?;
     let mut downloaded: u64 = 0;
@@ -292,21 +325,96 @@ async fn do_install(
     Ok(())
 }
 
+fn sanitize_archive_rel_path(raw: &Path) -> Result<PathBuf> {
+    let mut clean = PathBuf::new();
+    for comp in raw.components() {
+        match comp {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(anyhow!(
+                    "Archive entry contains forbidden path traversal component: {}",
+                    raw.display()
+                ));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(anyhow!("Archive entry resolved to an empty path"));
+    }
+    Ok(clean)
+}
+
 pub fn extract_tar_gz(tar_gz_path: &Path, dest: &Path) -> Result<()> {
+    fs::create_dir_all(dest)?;
     let file = File::open(tar_gz_path)?;
     let gz = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(gz);
-    archive.unpack(dest)?;
+
+    let mut total_written: u64 = 0;
+    let mut entry_count: usize = 0;
+
+    for entry_res in archive.entries()? {
+        entry_count += 1;
+        if entry_count > MAX_ARCHIVE_ENTRIES {
+            return Err(anyhow!(
+                "Archive exceeds maximum allowed entry count ({})",
+                MAX_ARCHIVE_ENTRIES
+            ));
+        }
+
+        let mut entry = entry_res?;
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_symlink() || entry_type.is_hard_link() {
+            return Err(anyhow!(
+                "Archive contains disallowed symlink/hardlink entry"
+            ));
+        }
+
+        let rel = entry.path()?;
+        let clean_rel = sanitize_archive_rel_path(&rel)?;
+        let out_path = dest.join(clean_rel);
+
+        if entry_type.is_dir() {
+            fs::create_dir_all(&out_path)?;
+        } else if entry_type.is_file() {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let remaining = MAX_ARCHIVE_BYTES.saturating_sub(total_written);
+            let mut limited = (&mut entry).take(remaining.saturating_add(1));
+            let mut outfile = File::create(&out_path)?;
+            let copied = std::io::copy(&mut limited, &mut outfile)?;
+            total_written = total_written.saturating_add(copied);
+            if total_written > MAX_ARCHIVE_BYTES {
+                return Err(anyhow!(
+                    "Archive extraction aborted: decompressed size exceeded safety limit"
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
 pub fn extract_zip(zip_path: &Path, dest: &Path) -> Result<()> {
+    fs::create_dir_all(dest)?;
     let file = File::open(zip_path)?;
     let mut archive = zip::ZipArchive::new(file)?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(anyhow!(
+            "ZIP archive exceeds maximum allowed entry count ({})",
+            MAX_ARCHIVE_ENTRIES
+        ));
+    }
+
+    let mut total_written: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let Some(enclosed) = entry.enclosed_name() else {
-            continue;
+            return Err(anyhow!(
+                "ZIP archive contains unsafe path traversal entry: {}",
+                entry.name()
+            ));
         };
         let out_path = dest.join(enclosed);
         if entry.is_dir() {
@@ -315,8 +423,16 @@ pub fn extract_zip(zip_path: &Path, dest: &Path) -> Result<()> {
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent)?;
             }
+            let remaining = MAX_ARCHIVE_BYTES.saturating_sub(total_written);
+            let mut limited = (&mut entry).take(remaining.saturating_add(1));
             let mut outfile = File::create(&out_path)?;
-            std::io::copy(&mut entry, &mut outfile)?;
+            let copied = std::io::copy(&mut limited, &mut outfile)?;
+            total_written = total_written.saturating_add(copied);
+            if total_written > MAX_ARCHIVE_BYTES {
+                return Err(anyhow!(
+                    "ZIP extraction aborted: decompressed size exceeded safety limit"
+                ));
+            }
         }
     }
     Ok(())
@@ -453,9 +569,20 @@ $cfg['SendErrorReports'] = 'never';
 }
 
 pub async fn uninstall_runtime(state: &AppState, tool_id: &str, version: &str) -> Result<()> {
-    let target = bin_dir().join(tool_id).join(version);
+    validate_safe_segment("tool_id", tool_id)?;
+    validate_safe_segment("version", version)?;
+
+    let root_bin = bin_dir();
+    let target = root_bin.join(tool_id).join(version);
     if target.exists() {
-        fs::remove_dir_all(&target)
+        let canon_bin = fs::canonicalize(&root_bin)?;
+        let canon_target = fs::canonicalize(&target)?;
+        if !canon_target.starts_with(&canon_bin) || canon_target == canon_bin {
+            return Err(anyhow!(
+                "Refusing to remove path outside DevDock bin directory"
+            ));
+        }
+        fs::remove_dir_all(&canon_target)
             .with_context(|| format!("Cannot remove {} {} (is it currently running?)", tool_id, version))?;
     }
     {
@@ -466,4 +593,74 @@ pub async fn uninstall_runtime(state: &AppState, tool_id: &str, version: &str) -
     }
     append_devdock_log("INFO", &format!("Uninstalled {} {}", tool_id, version));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn test_validate_download_url_requires_https() {
+        assert!(validate_download_url("https://nginx.org/download/nginx-1.28.0.zip").is_ok());
+        assert!(validate_download_url("http://insecure.example/foo.zip").is_err());
+        assert!(validate_download_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_download_url("https://example.com/a\nb").is_err());
+    }
+
+    #[test]
+    fn test_extract_zip_blocks_zip_slip() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "devdock-test-zipslip-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_root);
+        fs::create_dir_all(&temp_root).unwrap();
+
+        let zip_path = temp_root.join("evil.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("../../escape.txt", options).unwrap();
+            zip.write_all(b"pwned").unwrap();
+            zip.finish().unwrap();
+        }
+
+        let extract_dir = temp_root.join("out");
+        let res = extract_zip(&zip_path, &extract_dir);
+        assert!(res.is_err(), "Zip Slip entry must be rejected");
+        assert!(!temp_root.join("escape.txt").exists());
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn test_extract_tar_gz_blocks_tar_slip() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "devdock-test-tarslip-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_root);
+        fs::create_dir_all(&temp_root).unwrap();
+
+        let tar_path = temp_root.join("evil.tar.gz");
+        {
+            let file = File::create(&tar_path).unwrap();
+            let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_cksum();
+            builder
+                .append_link(&mut header, "evil_link", "C:\\Windows\\System32")
+                .unwrap();
+            builder.finish().unwrap();
+        }
+
+        let extract_dir = temp_root.join("out");
+        let res = extract_tar_gz(&tar_path, &extract_dir);
+        assert!(res.is_err(), "Symlink inside tar.gz must be rejected");
+        let _ = fs::remove_dir_all(&temp_root);
+    }
 }
