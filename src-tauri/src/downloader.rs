@@ -129,7 +129,7 @@ async fn do_install(
     );
 
     let client = reqwest::Client::builder()
-        .user_agent("DevDock/1.3.0 (Windows NT 10.0; Win64; x64)")
+        .user_agent("DevDock/1.4.0 (Windows NT 10.0; Win64; x64)")
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60))
         .build()?;
