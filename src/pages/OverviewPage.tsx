@@ -465,7 +465,7 @@ export function OverviewPage({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {sites.slice(0, 6).map((site) => (
               <div
-                key={site.name}
+                key={site.domain}
                 className="p-3 rounded-xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-2"
               >
                 <div className="min-w-0">
