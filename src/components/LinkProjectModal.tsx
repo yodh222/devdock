@@ -69,6 +69,8 @@ export function LinkProjectModal({
       setDomain("");
       setDocRoot("");
       onClose();
+    } catch {
+      // Parent handler displays toast notification; keep modal open for correction
     } finally {
       setSubmitting(false);
     }
