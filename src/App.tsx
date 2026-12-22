@@ -700,8 +700,12 @@ export default function App() {
                 ports={ports}
                 scanning={scanningPorts}
                 onRefresh={refreshPorts}
+                onRefreshAll={async () => {
+                  await Promise.all([refreshCore(), refreshPorts(), refreshTelemetry()]);
+                }}
                 onKillPid={handleKillPid}
                 onNavigate={setActiveTab}
+                onNotify={notify}
               />
             )}
 
