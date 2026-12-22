@@ -1,11 +1,47 @@
 use crate::config::{
     AppConfig, active_tool_root, append_devdock_log, app_data_dir, find_tool_executable,
+    is_windows_reserved_name,
 };
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+fn is_safe_shim_command(cmd: &str) -> bool {
+    if cmd.is_empty() || cmd.len() > 64 || cmd == "." || cmd == ".." || cmd.contains("..") {
+        return false;
+    }
+    if is_windows_reserved_name(cmd) {
+        return false;
+    }
+    cmd.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+fn escape_cmd_value(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() && *c != '"')
+        .collect::<String>()
+        .replace('%', "%%")
+}
+
+fn escape_posix_double_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        if c.is_control() {
+            continue;
+        }
+        match c {
+            '\\' | '"' | '$' | '`' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +72,9 @@ fn collect_shim_specs(cfg: &AppConfig) -> Vec<ShimSpec> {
     let mut seen_cmds: HashSet<String> = HashSet::new();
 
     let mut push_spec = |spec: ShimSpec| {
+        if !is_safe_shim_command(&spec.command) {
+            return;
+        }
         let key = spec.command.to_lowercase();
         if seen_cmds.insert(key) {
             specs.push(spec);
@@ -259,6 +298,9 @@ fn collect_shim_specs(cfg: &AppConfig) -> Vec<ShimSpec> {
 }
 
 fn write_shim_files(dir: &Path, spec: &ShimSpec) -> Result<PathBuf> {
+    if !is_safe_shim_command(&spec.command) {
+        return Err(anyhow!("Refusing to generate shim for unsafe command '{}'", spec.command));
+    }
     let cmd_path = dir.join(format!("{}.cmd", spec.command));
     let sh_path = dir.join(&spec.command);
 
@@ -266,15 +308,15 @@ fn write_shim_files(dir: &Path, spec: &ShimSpec) -> Result<PathBuf> {
         .extra_path_dirs
         .iter()
         .filter(|p| p.exists())
-        .map(|p| p.to_string_lossy().to_string())
+        .map(|p| escape_cmd_value(&p.to_string_lossy()))
         .collect::<Vec<_>>()
         .join(";");
 
-    let target_str = spec.target_exe.to_string_lossy();
+    let target_str = escape_cmd_value(&spec.target_exe.to_string_lossy());
     let args_prefix = spec
         .extra_args_prefix
         .as_deref()
-        .map(|a| format!(" {}", a))
+        .map(|a| format!(" {}", a.chars().filter(|c| !c.is_control()).collect::<String>().replace('%', "%%")))
         .unwrap_or_default();
 
     // 1. Windows CMD / PowerShell shim (.cmd)
@@ -312,18 +354,18 @@ fn write_shim_files(dir: &Path, spec: &ShimSpec) -> Result<PathBuf> {
             s
         }
     };
-    let target_posix = to_msys(&posix_target_path);
+    let target_posix = escape_posix_double_quoted(&to_msys(&posix_target_path));
     let posix_path_prefix: String = spec
         .extra_path_dirs
         .iter()
         .filter(|p| p.exists())
-        .map(|p| to_msys(p))
+        .map(|p| escape_posix_double_quoted(&to_msys(p)))
         .collect::<Vec<_>>()
         .join(":");
     let args_posix = spec
         .extra_args_prefix
         .as_deref()
-        .map(|a| format!(" {}", a.replace('\\', "/")))
+        .map(|a| format!(" {}", a.replace('\\', "/").chars().filter(|c| !c.is_control()).collect::<String>()))
         .unwrap_or_default();
     let sh_content = format!(
         "#!/bin/sh\nexport PATH=\"{}:$PATH\"\nexec \"{}\"{} \"$@\"\n",
@@ -390,4 +432,29 @@ pub fn list_active_shims(cfg: &AppConfig) -> Vec<ShimInfo> {
             target_path: spec.target_exe.to_string_lossy().to_string(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_safe_shim_command() {
+        assert!(is_safe_shim_command("python3"));
+        assert!(is_safe_shim_command("redis-cli"));
+        assert!(is_safe_shim_command("php_cs"));
+        assert!(!is_safe_shim_command("../evil"));
+        assert!(!is_safe_shim_command("foo&calc"));
+        assert!(!is_safe_shim_command("CON"));
+        assert!(!is_safe_shim_command(""));
+    }
+
+    #[test]
+    fn test_shim_escaping_blocks_shell_and_batch_injection() {
+        assert_eq!(escape_cmd_value(r#"C:\Users\%TEMP%\"bad"#), r"C:\Users\%%TEMP%%\bad");
+        assert_eq!(
+            escape_posix_double_quoted("/c/Users/$(whoami)/`id`/\"x\"\n"),
+            r#"/c/Users/\$(whoami)/\`id\`/\"x\""#
+        );
+    }
 }
