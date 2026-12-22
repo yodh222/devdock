@@ -56,15 +56,23 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 
 pub fn validate_update_download_url(url: &str) -> Result<()> {
     validate_download_url(url)?;
-    let without_scheme = url.trim().trim_start_matches("https://");
-    let host = without_scheme
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let allowed = host == "github.com"
-        || host.ends_with(".githubusercontent.com")
-        || host == "githubusercontent.com";
+    let parsed = reqwest::Url::parse(url.trim())
+        .map_err(|e| anyhow!("Malformed update download URL: {}", e))?;
+    if parsed.scheme() != "https" {
+        return Err(anyhow!("Update download URL must use HTTPS"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(anyhow!(
+            "Update download URL must not contain embedded credentials"
+        ));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(anyhow!("Update download URL is missing a valid host"));
+    };
+    let host_lower = host.to_ascii_lowercase();
+    let allowed = host_lower == "github.com"
+        || host_lower == "githubusercontent.com"
+        || host_lower.ends_with(".githubusercontent.com");
     if !allowed {
         return Err(anyhow!(
             "Refusing to download DevDock update from untrusted host '{}'",
@@ -72,6 +80,31 @@ pub fn validate_update_download_url(url: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn build_updater_http_client(timeout_secs: Option<u64>) -> Result<reqwest::Client> {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Too many redirects while downloading DevDock update");
+        }
+        let url_str = attempt.url().as_str();
+        if validate_update_download_url(url_str).is_err() {
+            return attempt.error("Blocked redirect to untrusted update host");
+        }
+        attempt.follow()
+    });
+    let mut builder = reqwest::Client::builder()
+        .user_agent(format!(
+            "DevDock/{} (+https://github.com/{})",
+            CURRENT_VERSION, GITHUB_REPO
+        ))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
+        .redirect(policy);
+    if let Some(secs) = timeout_secs {
+        builder = builder.timeout(Duration::from_secs(secs));
+    }
+    Ok(builder.build()?)
 }
 
 fn select_windows_installer_asset(
@@ -234,11 +267,7 @@ pub async fn download_and_launch_update(
         },
     );
 
-    let client = reqwest::Client::builder()
-        .user_agent(format!("DevDock/{}", CURRENT_VERSION))
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(60))
-        .build()?;
+    let client = build_updater_http_client(None)?;
 
     let resp = client
         .get(download_url)
@@ -400,6 +429,27 @@ mod tests {
         .is_err());
         assert!(validate_update_download_url(
             "https://evil.example.com/DevDock_setup.exe"
+        )
+        .is_err());
+        // Adversarial URL parser confusion / SSRF bypass attempts
+        assert!(validate_update_download_url(
+            "https://evil.com@github.com/yodh222/devdock/setup.exe"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://github.com@evil.com/setup.exe"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://evil.com\\.githubusercontent.com/setup.exe"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://evil.com:443@objects.githubusercontent.com/setup.exe"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://notgithubusercontent.com/setup.exe"
         )
         .is_err());
     }
