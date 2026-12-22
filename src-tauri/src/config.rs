@@ -79,6 +79,8 @@ pub struct AppConfig {
     pub active_web_server: String, // "nginx" | "apache"
     pub theme: String,             // "dark" | "light"
     pub auto_start_services: bool,
+    #[serde(default)]
+    pub launch_at_startup: bool,
     pub minimize_to_tray: bool,
     #[serde(default = "default_update_mode")]
     pub update_mode: String,       // "auto" | "manual"
@@ -106,6 +108,7 @@ impl Default for AppConfig {
             active_web_server: "nginx".to_string(),
             theme: "dark".to_string(),
             auto_start_services: false,
+            launch_at_startup: false,
             minimize_to_tray: true,
             update_mode: default_update_mode(),
             auto_check_updates: default_auto_check_updates(),
