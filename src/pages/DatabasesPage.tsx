@@ -119,7 +119,13 @@ export function DatabasesPage({
   };
 
   const handleImportSqlInto = async (dbName: string) => {
-    const picked = await api.pickSqlFile();
+    let picked: string | null = null;
+    try {
+      picked = await api.pickSqlFile();
+    } catch (e) {
+      onNotify("error", "File picker failed", String(e));
+      return;
+    }
     if (!picked) return;
     setBusyAction(`import:${dbName}`);
     try {
