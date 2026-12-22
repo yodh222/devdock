@@ -475,6 +475,24 @@ export default function App() {
     }
   };
 
+  const safeOpenTerminal = useCallback(
+    (dir?: string) => {
+      void api
+        .openDevTerminal(dir)
+        .catch((e) => notify("error", "Terminal error", String(e)));
+    },
+    [notify]
+  );
+
+  const safeOpenExternal = useCallback(
+    (target: string) => {
+      void api
+        .openExternal(target)
+        .catch((e) => notify("error", "Could not open target", String(e)));
+    },
+    [notify]
+  );
+
   const webServerRunning = services.some(
     (s) => (s.id === "nginx" || s.id === "apache") && s.running
   );
@@ -499,12 +517,9 @@ export default function App() {
           busyAll={busyAll}
           onStartAll={handleStartAll}
           onStopAll={handleStopAll}
-          onOpenTerminal={() => void api.openDevTerminal().catch((e) => notify("error", "Terminal error", String(e)))}
+          onOpenTerminal={() => safeOpenTerminal()}
           onOpenDbManager={() => setDbModalOpen(true)}
-          onOpenProjectsDir={() =>
-            config &&
-            void api.openExternal(config.projectsDir).catch((e) => notify("error", "Cannot open folder", String(e)))
-          }
+          onOpenProjectsDir={() => config && safeOpenExternal(config.projectsDir)}
           onOpenCommandPalette={() => setCmdOpen(true)}
         />
 
@@ -524,11 +539,11 @@ export default function App() {
                 onSwitchVersion={handleSwitchVersion}
                 onInstallRecommended={handleInstallRecommended}
                 onQuickInstallStarterStack={handleQuickInstallStarterStack}
-                onOpenTerminal={() => void api.openDevTerminal()}
+                onOpenTerminal={() => safeOpenTerminal()}
                 onOpenDbManager={() => setDbModalOpen(true)}
                 onOpenLinkProject={() => setLinkOpen(true)}
                 onOpenSiteUrl={(u) => void handleOpenSiteUrl(u)}
-                onOpenExternal={(t) => void api.openExternal(t)}
+                onOpenExternal={safeOpenExternal}
                 onSyncHosts={handleSyncHosts}
                 onOpenQuickCreate={() => setCreateOpen(true)}
                 onNavigate={setActiveTab}
@@ -544,7 +559,7 @@ export default function App() {
                 onInstall={handleInstallRuntime}
                 onSwitch={handleSwitchVersion}
                 onUninstall={handleUninstallRuntime}
-                onOpenExternal={(u) => void api.openExternal(u)}
+                onOpenExternal={safeOpenExternal}
               />
             )}
 
@@ -553,7 +568,7 @@ export default function App() {
                 runtimes={runtimes}
                 onSwitchVersion={handleSwitchVersion}
                 onSyncPath={handleSyncPath}
-                onOpenExternal={(p) => void api.openExternal(p)}
+                onOpenExternal={safeOpenExternal}
                 onNotify={notify}
               />
             )}
@@ -574,13 +589,13 @@ export default function App() {
                 onOpenQuickCreate={() => setCreateOpen(true)}
                 onOpenLinkProject={() => setLinkOpen(true)}
                 onOpenSiteUrl={(u) => void handleOpenSiteUrl(u)}
-                onOpenExternal={(t) => void api.openExternal(t)}
+                onOpenExternal={safeOpenExternal}
                 onOpenVscode={(p) =>
                   void api
                     .openInVscode(p)
                     .catch((e) => notify("error", "VS Code not found", String(e)))
                 }
-                onOpenTerminal={(dir) => void api.openDevTerminal(dir)}
+                onOpenTerminal={(dir) => safeOpenTerminal(dir)}
               />
             )}
 
@@ -589,7 +604,7 @@ export default function App() {
                 phpRuntime={runtimes.find((r) => r.id === "php")}
                 onSwitchPhp={(v) => void handleSwitchVersion("php", v)}
                 onInstallPhp={() => handleInstallRecommended("php")}
-                onOpenExternal={(p) => void api.openExternal(p)}
+                onOpenExternal={safeOpenExternal}
                 onNotify={notify}
               />
             )}
@@ -615,7 +630,7 @@ export default function App() {
                 onSaveConfig={handleSaveConfig}
                 onSyncPath={handleSyncPath}
                 onTrustCa={handleTrustCa}
-                onOpenExternal={(p) => void api.openExternal(p)}
+                onOpenExternal={safeOpenExternal}
               />
             )}
           </div>
@@ -637,7 +652,7 @@ export default function App() {
         onStartAll={handleStartAll}
         onStopAll={handleStopAll}
         onCheckUpdates={handleCheckUpdates}
-        onOpenTerminal={() => void api.openDevTerminal()}
+        onOpenTerminal={() => safeOpenTerminal()}
         onSyncHosts={handleSyncHosts}
         onTrustCa={handleTrustCa}
         onOpenQuickCreate={() => setCreateOpen(true)}
