@@ -316,6 +316,10 @@ pub fn validate_safe_segment(label: &str, value: &str) -> Result<()> {
             || c == '*'
             || c == '?'
             || c.is_control()
+            || matches!(
+                c,
+                '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
     }) {
         return Err(anyhow!("{} contains invalid characters.", label));
     }
@@ -667,5 +671,22 @@ mod tests {
         let mut bad_mode = AppConfig::default();
         bad_mode.update_mode = "nightly".to_string();
         assert!(validate_config(&bad_mode).is_err());
+    }
+
+    #[test]
+    fn test_fuzz_extreme_segments_and_reserved_names() {
+        let huge = "a".repeat(10_000);
+        assert!(validate_safe_segment("tool", &huge).is_err());
+        assert!(validate_safe_segment("tool", "app\u{202E}exe").is_err());
+        for reserved in [
+            "CON", "PRN", "AUX", "NUL", "COM1", "COM9", "LPT1", "LPT9", "aux.php", "con.test",
+        ] {
+            assert!(
+                validate_safe_segment("project", reserved).is_err(),
+                "Reserved name {} must be rejected",
+                reserved
+            );
+        }
+        assert!(validate_safe_segment("tool", "foo\r\nbar").is_err());
     }
 }
