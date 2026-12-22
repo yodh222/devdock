@@ -537,7 +537,7 @@ async fn fetch_github_single(
 pub async fn refresh_catalog_from_upstream(catalog: &mut [CatalogTool]) -> Vec<String> {
     let mut updated_tools = Vec::new();
     let client = match reqwest::Client::builder()
-        .user_agent("DevDock/1.2 (+https://github.com/yodh222/devdock)")
+        .user_agent("DevDock/1.2.1 (+https://github.com/yodh222/devdock)")
         .timeout(Duration::from_secs(10))
         .build()
     {

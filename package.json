@@ -1,7 +1,7 @@
 {
   "name": "devdock",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "DevDock — Modern, minimalist, Rust-powered local web development environment inspired by Laragon",
   "type": "module",
   "scripts": {

@@ -106,7 +106,7 @@ export function Sidebar({
               DevDock
             </div>
             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              v1.2 · Rust Core
+              v1.2.1 · Rust Core
             </div>
           </div>
         </div>
