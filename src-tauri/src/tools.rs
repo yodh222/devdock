@@ -149,12 +149,48 @@ pub fn open_http_url(url: &str) -> Result<()> {
     open::that(trimmed).with_context(|| format!("Failed to open {}", trimmed))
 }
 
-pub fn open_path_or_url(target: &str) -> Result<()> {
+pub fn validate_open_target(target: &str) -> Result<()> {
     let trimmed = target.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control()) {
         return Err(anyhow!("Invalid target path or URL."));
     }
-    open::that(trimmed).with_context(|| format!("Failed to open {}", trimmed))
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        if trimmed.chars().any(|c| c.is_whitespace()) {
+            return Err(anyhow!("URL contains invalid whitespace."));
+        }
+        return Ok(());
+    }
+    let path = Path::new(trimmed);
+    if path.is_dir() {
+        return Ok(());
+    }
+    if path.is_file() {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let allowed = matches!(
+            ext.as_str(),
+            "ini" | "conf" | "log" | "json" | "txt" | "md" | "yaml" | "yml" | "env" | "crt" | "pem"
+        );
+        if allowed {
+            return Ok(());
+        }
+        return Err(anyhow!(
+            "Refusing to launch potentially executable file type '.{}'",
+            ext
+        ));
+    }
+    Err(anyhow!(
+        "Refusing to open non-existent path or disallowed URI scheme: {}",
+        trimmed
+    ))
+}
+
+pub fn open_path_or_url(target: &str) -> Result<()> {
+    validate_open_target(target)?;
+    open::that(target.trim()).with_context(|| format!("Failed to open {}", target))
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
@@ -472,5 +508,30 @@ mod tests {
         assert!(open_in_vscode("").is_err());
         assert!(open_in_vscode("C:\\nonexistent_devdock_path_12345 & calc").is_err());
         assert!(open_in_vscode("foo\0bar").is_err());
+    }
+
+    #[test]
+    fn test_validate_open_target_blocks_executables_and_uri_schemes() {
+        assert!(validate_open_target("https://github.com/yodh222/devdock").is_ok());
+        assert!(validate_open_target("http://127.0.0.1:8025").is_ok());
+        assert!(validate_open_target(&std::env::temp_dir().to_string_lossy()).is_ok());
+
+        // Block dangerous URI schemes
+        assert!(validate_open_target("javascript:alert(1)").is_err());
+        assert!(validate_open_target("ms-msdt:/id PCWDiagnostic").is_err());
+        assert!(validate_open_target("file:///C:/Windows/System32/calc.exe").is_err());
+
+        // Block real executable files while allowing safe config files
+        let tmp_dir = std::env::temp_dir();
+        let fake_bat = tmp_dir.join(format!("devdock-test-{}.bat", std::process::id()));
+        let fake_ini = tmp_dir.join(format!("devdock-test-{}.ini", std::process::id()));
+        fs::write(&fake_bat, "@echo pwn").unwrap();
+        fs::write(&fake_ini, "memory_limit = 512M").unwrap();
+
+        assert!(validate_open_target(&fake_bat.to_string_lossy()).is_err());
+        assert!(validate_open_target(&fake_ini.to_string_lossy()).is_ok());
+
+        let _ = fs::remove_file(&fake_bat);
+        let _ = fs::remove_file(&fake_ini);
     }
 }
