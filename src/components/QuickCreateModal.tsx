@@ -73,6 +73,8 @@ export function QuickCreateModal({
       await onCreate(cleanSlug, template);
       setName("");
       onClose();
+    } catch {
+      // Parent handler displays toast notification; keep modal open for correction
     } finally {
       setCreating(false);
     }
