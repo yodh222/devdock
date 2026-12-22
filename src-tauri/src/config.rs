@@ -65,6 +65,9 @@ fn default_update_mode() -> String {
 fn default_auto_check_updates() -> bool {
     true
 }
+fn default_auto_resolve_conflicts() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +84,8 @@ pub struct AppConfig {
     pub update_mode: String,       // "auto" | "manual"
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_auto_resolve_conflicts")]
+    pub auto_resolve_conflicts: bool,
     pub ports: ServicePorts,
     pub active_versions: HashMap<String, String>,
     pub enabled_services: Vec<String>,
@@ -104,6 +109,7 @@ impl Default for AppConfig {
             minimize_to_tray: true,
             update_mode: default_update_mode(),
             auto_check_updates: default_auto_check_updates(),
+            auto_resolve_conflicts: default_auto_resolve_conflicts(),
             ports: ServicePorts::default(),
             active_versions: HashMap::new(),
             enabled_services: vec![
@@ -135,6 +141,20 @@ pub fn default_projects_dir() -> PathBuf {
 
 pub fn bin_dir() -> PathBuf {
     app_data_dir().join("bin")
+}
+
+/// Returns true if an executable path resides inside DevDock's managed `bin/` directory.
+pub fn is_devdock_binary_path(exe_path: &Path) -> bool {
+    let bin_norm = bin_dir()
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let exe_norm = exe_path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    exe_norm.starts_with(&format!("{}\\", bin_norm))
 }
 
 pub fn etc_dir() -> PathBuf {
