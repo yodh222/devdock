@@ -59,6 +59,13 @@ pub struct LinkedSite {
     pub ssl_enabled: bool,
 }
 
+fn default_update_mode() -> String {
+    "manual".to_string()
+}
+fn default_auto_check_updates() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -70,6 +77,10 @@ pub struct AppConfig {
     pub theme: String,             // "dark" | "light"
     pub auto_start_services: bool,
     pub minimize_to_tray: bool,
+    #[serde(default = "default_update_mode")]
+    pub update_mode: String,       // "auto" | "manual"
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
     pub ports: ServicePorts,
     pub active_versions: HashMap<String, String>,
     pub enabled_services: Vec<String>,
@@ -91,6 +102,8 @@ impl Default for AppConfig {
             theme: "dark".to_string(),
             auto_start_services: false,
             minimize_to_tray: true,
+            update_mode: default_update_mode(),
+            auto_check_updates: default_auto_check_updates(),
             ports: ServicePorts::default(),
             active_versions: HashMap::new(),
             enabled_services: vec![
@@ -324,6 +337,13 @@ pub fn validate_config(cfg: &AppConfig) -> Result<()> {
         return Err(anyhow!(
             "Unsupported web server '{}'. Expected 'nginx' or 'apache'.",
             cfg.active_web_server
+        ));
+    }
+
+    if !matches!(cfg.update_mode.as_str(), "auto" | "manual") {
+        return Err(anyhow!(
+            "Unsupported update mode '{}'. Expected 'auto' or 'manual'.",
+            cfg.update_mode
         ));
     }
 
@@ -623,5 +643,9 @@ mod tests {
         let mut bad_web = AppConfig::default();
         bad_web.active_web_server = "iis".to_string();
         assert!(validate_config(&bad_web).is_err());
+
+        let mut bad_mode = AppConfig::default();
+        bad_mode.update_mode = "nightly".to_string();
+        assert!(validate_config(&bad_mode).is_err());
     }
 }
