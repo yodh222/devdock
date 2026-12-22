@@ -9,6 +9,7 @@ mod shims;
 mod state;
 mod tools;
 mod tray;
+mod updater;
 mod vhosts;
 
 use catalog::{RuntimeToolView, build_runtime_views, refresh_catalog_from_upstream};
@@ -21,6 +22,7 @@ use shims::ShimInfo;
 use state::AppState;
 use std::collections::HashSet;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use updater::AppUpdateInfo;
 use vhosts::{SiteInfo, SslStatus};
 
 #[tauri::command]
@@ -31,6 +33,48 @@ async fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
 #[tauri::command]
 async fn get_app_data_path() -> Result<String, String> {
     Ok(app_data_dir().to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn get_app_version() -> Result<String, String> {
+    Ok(updater::CURRENT_VERSION.to_string())
+}
+
+#[tauri::command]
+async fn check_app_update() -> Result<AppUpdateInfo, String> {
+    let info = updater::check_for_app_update()
+        .await
+        .map_err(|e| e.to_string())?;
+    append_devdock_log(
+        "INFO",
+        &format!(
+            "Checked DevDock updates: current={}, latest={}, available={}",
+            info.current_version, info.latest_version, info.update_available
+        ),
+    );
+    Ok(info)
+}
+
+#[tauri::command]
+async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    silent: Option<bool>,
+) -> Result<String, String> {
+    let info = updater::check_for_app_update()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !info.update_available {
+        return Ok(format!(
+            "DevDock v{} is already up to date.",
+            info.current_version
+        ));
+    }
+    // Stop running services gracefully so installer can replace binaries cleanly
+    let _ = services::stop_all(&state).await;
+    updater::download_and_launch_update(&app, &info, silent.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -529,6 +573,34 @@ pub fn run() {
                     );
                     let _ = app_handle.emit("catalog-updated", discovered.len());
                 }
+
+                // Check for DevDock application updates based on Settings (auto vs manual)
+                if cfg.auto_check_updates || cfg.update_mode == "auto" {
+                    if let Ok(info) = updater::check_for_app_update().await {
+                        if info.update_available {
+                            let _ = app_handle.emit("app-update-available", info.clone());
+                            if cfg.update_mode == "auto" && info.download_url.is_some() {
+                                append_devdock_log(
+                                    "INFO",
+                                    &format!(
+                                        "Auto-update mode active: downloading DevDock v{}",
+                                        info.latest_version
+                                    ),
+                                );
+                                let _ = services::stop_all(&state).await;
+                                if let Err(e) =
+                                    updater::download_and_launch_update(&app_handle, &info, true)
+                                        .await
+                                {
+                                    append_devdock_log(
+                                        "ERROR",
+                                        &format!("Auto-update failed: {}", e),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             });
             Ok(())
         })
@@ -554,6 +626,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             get_app_data_path,
+            get_app_version,
+            check_app_update,
+            install_app_update,
             update_config,
             get_runtimes,
             check_runtime_updates,
