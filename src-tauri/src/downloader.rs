@@ -598,7 +598,6 @@ pub async fn uninstall_runtime(state: &AppState, tool_id: &str, version: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
 
     #[test]
     fn test_validate_download_url_requires_https() {
