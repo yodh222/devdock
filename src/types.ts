@@ -40,6 +40,7 @@ export interface AppConfig {
   minimizeToTray: boolean;
   updateMode: "auto" | "manual" | string;
   autoCheckUpdates: boolean;
+  autoResolveConflicts: boolean;
   ports: ServicePorts;
   activeVersions: Record<string, string>;
   enabledServices: string[];
@@ -122,6 +123,24 @@ export interface PortEntry {
   memoryMb: number;
   conflictsWith: string | null;
   isDevdockManaged: boolean;
+}
+
+export interface AutoResolveReport {
+  adopted: string[];
+  killed: string[];
+  shifted: string[];
+  unresolved: string[];
+  summary: string;
+}
+
+export interface DiagnosticIssue {
+  id: string;
+  title: string;
+  category: "ports" | "database" | "web" | "php" | "ssl" | "env" | string;
+  severity: "ok" | "warning" | "error" | string;
+  summary: string;
+  fixLabel: string | null;
+  autoFixable: boolean;
 }
 
 export interface SystemTelemetry {
