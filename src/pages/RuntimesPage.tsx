@@ -61,12 +61,19 @@ export function RuntimesPage({
   }, [category, query, runtimes]);
 
   const updatable = runtimes.filter((r) => r.updateAvailable && r.latestVersion);
+  const hasActiveDownloads = Object.values(downloads).some(
+    (d) => d.stage !== "done" && d.stage !== "error"
+  );
 
   const handleUpdateAll = () => {
     for (const r of updatable) {
-      if (r.latestVersion) {
-        onInstall(r.id, r.latestVersion);
+      if (!r.latestVersion) continue;
+      const key = `${r.id}:${r.latestVersion}`;
+      const existing = downloads[key];
+      if (existing && existing.stage !== "done" && existing.stage !== "error") {
+        continue;
       }
+      onInstall(r.id, r.latestVersion);
     }
   };
 
@@ -86,11 +93,12 @@ export function RuntimesPage({
         <div className="flex items-center gap-2">
           {updatable.length > 0 && (
             <button
+              disabled={hasActiveDownloads}
               onClick={handleUpdateAll}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition cursor-pointer"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition cursor-pointer disabled:opacity-50"
             >
               <ArrowUpCircle className="w-3.5 h-3.5" />
-              Update All ({updatable.length})
+              {hasActiveDownloads ? "Updating..." : `Update All (${updatable.length})`}
             </button>
           )}
           <button
