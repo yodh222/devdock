@@ -175,6 +175,9 @@ pub fn generate_nginx_config(cfg: &AppConfig) -> Result<PathBuf> {
         )?;
     }
 
+    if cfg.projects_dir.chars().any(|c| c == '"' || c == '\0' || c.is_control()) {
+        return Err(anyhow!("Projects directory path contains characters forbidden in nginx.conf"));
+    }
     let fwd = |p: &PathBuf| p.to_string_lossy().replace('\\', "/");
     let sites_glob = format!("{}/*.conf", fwd(&sites_dir));
     let www_root = cfg.projects_dir.replace('\\', "/");
@@ -343,13 +346,20 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
     }
 
     let port = port_for_service(&cfg, service_id);
+    if port == 0 {
+        return Err(anyhow!(
+            "Cannot start '{}' because its configured port is invalid (0) or unknown.",
+            service_id
+        ));
+    }
     let isolated_path = build_isolated_path(&cfg);
 
     let child = match service_id {
         "nginx" => {
             let exe = find_tool_executable(&cfg, "nginx", &["nginx.exe"])
                 .ok_or_else(|| anyhow!("Nginx is not installed. Install it in Runtimes first."))?;
-            let root = active_tool_root(&cfg, "nginx").unwrap();
+            let root = active_tool_root(&cfg, "nginx")
+                .ok_or_else(|| anyhow!("Nginx installation directory is missing."))?;
             let _ = crate::vhosts::regenerate_vhosts(&cfg);
             let conf = generate_nginx_config(&cfg)?;
             // Trailing slash on -p is critical for Nginx on Windows!
@@ -374,7 +384,8 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
         "apache" => {
             let exe = find_tool_executable(&cfg, "apache", &["httpd.exe"])
                 .ok_or_else(|| anyhow!("Apache is not installed. Install it in Runtimes first."))?;
-            let root = active_tool_root(&cfg, "apache").unwrap();
+            let root = active_tool_root(&cfg, "apache")
+                .ok_or_else(|| anyhow!("Apache installation directory is missing."))?;
             let mut cmd = Command::new(&exe);
             cmd.current_dir(&root)
                 .env("PATH", &isolated_path)
@@ -390,7 +401,8 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
         "php" => {
             let exe = find_tool_executable(&cfg, "php", &["php-cgi.exe"])
                 .ok_or_else(|| anyhow!("PHP is not installed. Install it in Runtimes first."))?;
-            let root = active_tool_root(&cfg, "php").unwrap();
+            let root = active_tool_root(&cfg, "php")
+                .ok_or_else(|| anyhow!("PHP installation directory is missing."))?;
             let ini = root.join("php.ini");
             let mut cmd = Command::new(&exe);
             cmd.current_dir(&root)
@@ -413,7 +425,8 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
         "mariadb" => {
             let exe = find_tool_executable(&cfg, "mariadb", &["mariadbd.exe", "mysqld.exe"])
                 .ok_or_else(|| anyhow!("MariaDB is not installed. Install it in Runtimes first."))?;
-            let root = active_tool_root(&cfg, "mariadb").unwrap();
+            let root = active_tool_root(&cfg, "mariadb")
+                .ok_or_else(|| anyhow!("MariaDB installation directory is missing."))?;
             let ini = generate_mariadb_config(&cfg)?;
             let mut cmd = Command::new(&exe);
             cmd.current_dir(&root)
@@ -432,7 +445,8 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
         "postgres" => {
             let exe = find_tool_executable(&cfg, "postgres", &["postgres.exe"])
                 .ok_or_else(|| anyhow!("PostgreSQL is not installed. Install it in Runtimes first."))?;
-            let root = active_tool_root(&cfg, "postgres").unwrap();
+            let root = active_tool_root(&cfg, "postgres")
+                .ok_or_else(|| anyhow!("PostgreSQL installation directory is missing."))?;
             let pg_data = data_dir().join("postgres");
             fs::create_dir_all(&pg_data)?;
             let mut cmd = Command::new(&exe);
@@ -456,7 +470,8 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
         "redis" => {
             let exe = find_tool_executable(&cfg, "redis", &["redis-server.exe"])
                 .ok_or_else(|| anyhow!("Redis is not installed. Install it in Runtimes first."))?;
-            let root = active_tool_root(&cfg, "redis").unwrap();
+            let root = active_tool_root(&cfg, "redis")
+                .ok_or_else(|| anyhow!("Redis installation directory is missing."))?;
             let conf = generate_redis_config(&cfg)?;
             let mut cmd = Command::new(&exe);
             cmd.current_dir(&root)
@@ -474,7 +489,8 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
         "mailpit" => {
             let exe = find_tool_executable(&cfg, "mailpit", &["mailpit.exe"])
                 .ok_or_else(|| anyhow!("Mailpit is not installed. Install it in Runtimes first."))?;
-            let root = active_tool_root(&cfg, "mailpit").unwrap();
+            let root = active_tool_root(&cfg, "mailpit")
+                .ok_or_else(|| anyhow!("Mailpit installation directory is missing."))?;
             let mut cmd = Command::new(&exe);
             cmd.current_dir(&root)
                 .args([
@@ -498,7 +514,8 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
                 .ok_or_else(|| anyhow!("Adminer requires PHP. Install PHP in Runtimes first!"))?;
             let adminer_root = active_tool_root(&cfg, "adminer")
                 .ok_or_else(|| anyhow!("Adminer is not installed. Install it in Runtimes first!"))?;
-            let php_root = active_tool_root(&cfg, "php").unwrap();
+            let php_root = active_tool_root(&cfg, "php")
+                .ok_or_else(|| anyhow!("PHP installation directory is missing."))?;
             let ini = php_root.join("php.ini");
             let mut cmd = Command::new(&php_exe);
             cmd.current_dir(&adminer_root)
@@ -526,7 +543,8 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
                 .ok_or_else(|| anyhow!("phpMyAdmin requires PHP. Install PHP in Runtimes first!"))?;
             let pma_root = active_tool_root(&cfg, "phpmyadmin")
                 .ok_or_else(|| anyhow!("phpMyAdmin is not installed. Install it in Runtimes first!"))?;
-            let php_root = active_tool_root(&cfg, "php").unwrap();
+            let php_root = active_tool_root(&cfg, "php")
+                .ok_or_else(|| anyhow!("PHP installation directory is missing."))?;
             let ini = php_root.join("php.ini");
             let mut cmd = Command::new(&php_exe);
             cmd.current_dir(&pma_root)
@@ -689,4 +707,21 @@ pub async fn ensure_web_stack_running(state: &AppState) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(350)).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_generate_nginx_config_rejects_injection_in_projects_dir() {
+        let mut cfg = AppConfig::default();
+        cfg.projects_dir = "C:\\www\";\nlisten 9999;".to_string();
+        assert!(generate_nginx_config(&cfg).is_err());
+    }
+
+    #[test]
+    fn test_is_port_open_zero_returns_false() {
+        assert!(!is_port_open(0));
+    }
 }
