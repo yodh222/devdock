@@ -1,37 +1,53 @@
-use crate::config::{AppConfig, append_devdock_log, build_isolated_path, tmp_dir};
+use crate::config::{
+    AppConfig, append_devdock_log, build_isolated_path, tmp_dir, validate_safe_segment,
+};
 use crate::downloader::extract_zip;
 use anyhow::{anyhow, Context, Result};
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+fn escape_ps_single_quoted(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .replace('\'', "''")
+}
 
 /// Launches Windows Terminal (or PowerShell fallback) with DevDock's isolated PATH pre-injected.
 pub fn open_dev_terminal(cfg: &AppConfig, working_dir: Option<String>) -> Result<()> {
     let dir = working_dir
         .map(PathBuf::from)
-        .filter(|p| p.exists())
+        .filter(|p| p.is_dir())
         .unwrap_or_else(|| PathBuf::from(&cfg.projects_dir));
+    if !dir.is_dir() {
+        fs::create_dir_all(&dir)?;
+    }
 
     let isolated_path = build_isolated_path(cfg);
-    let py_ver = cfg
-        .active_versions
-        .get("python")
-        .cloned()
-        .unwrap_or_else(|| "—".to_string());
-    let php_ver = cfg
-        .active_versions
-        .get("php")
-        .cloned()
-        .unwrap_or_else(|| "—".to_string());
-    let node_ver = cfg
-        .active_versions
-        .get("node")
-        .cloned()
-        .unwrap_or_else(|| "—".to_string());
+    let py_ver = escape_ps_single_quoted(
+        cfg.active_versions
+            .get("python")
+            .map(|s| s.as_str())
+            .unwrap_or("—"),
+    );
+    let php_ver = escape_ps_single_quoted(
+        cfg.active_versions
+            .get("php")
+            .map(|s| s.as_str())
+            .unwrap_or("—"),
+    );
+    let node_ver = escape_ps_single_quoted(
+        cfg.active_versions
+            .get("node")
+            .map(|s| s.as_str())
+            .unwrap_or("—"),
+    );
 
     let banner = format!(
         "Write-Host 'DevDock Terminal' -ForegroundColor Green -NoNewline; Write-Host ' | Python {} | PHP {} | Node {}' -ForegroundColor DarkGray",
@@ -66,21 +82,103 @@ pub fn open_dev_terminal(cfg: &AppConfig, working_dir: Option<String>) -> Result
     Ok(())
 }
 
+fn find_vscode_executable() -> Option<PathBuf> {
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in path_var.split(';') {
+            let trimmed = dir.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            for bin in ["code.exe", "Code.exe", "code.cmd"] {
+                let candidate = PathBuf::from(trimmed).join(bin);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    if let Some(local) = dirs::data_local_dir() {
+        let user_install = local.join("Programs").join("Microsoft VS Code").join("Code.exe");
+        if user_install.is_file() {
+            return Some(user_install);
+        }
+    }
+    let sys_install = PathBuf::from(r"C:\Program Files\Microsoft VS Code\Code.exe");
+    if sys_install.is_file() {
+        return Some(sys_install);
+    }
+    None
+}
+
 pub fn open_in_vscode(path: &str) -> Result<()> {
-    let mut cmd = Command::new("cmd");
-    cmd.args(["/C", "code", path]);
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err(anyhow!("Invalid path for VS Code."));
+    }
+    let target = PathBuf::from(trimmed);
+    if !target.exists() {
+        return Err(anyhow!("Path does not exist: {}", trimmed));
+    }
+
+    let exe = find_vscode_executable()
+        .ok_or_else(|| anyhow!("VS Code (`code`) not found in PATH or standard install locations"))?;
+
+    let mut cmd = Command::new(&exe);
+    cmd.arg(&target);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd.spawn()
-        .context("VS Code CLI (`code`) not found in PATH")?;
+        .context("Failed to launch VS Code")?;
     Ok(())
 }
 
+pub fn open_http_url(url: &str) -> Result<()> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err(anyhow!(
+            "Refusing to open non-HTTP(S) URL: {}",
+            trimmed
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(anyhow!("URL contains invalid characters."));
+    }
+    open::that(trimmed).with_context(|| format!("Failed to open {}", trimmed))
+}
+
 pub fn open_path_or_url(target: &str) -> Result<()> {
-    open::that(target).with_context(|| format!("Failed to open {}", target))
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err(anyhow!("Invalid target path or URL."));
+    }
+    open::that(trimmed).with_context(|| format!("Failed to open {}", trimmed))
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &dst_path)?;
+        } else if ty.is_file() {
+            fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn move_dir_cross_volume(src: &Path, dst: &Path) -> Result<()> {
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    copy_dir_recursive(src, dst)?;
+    let _ = fs::remove_dir_all(src);
+    Ok(())
 }
 
 /// Quick-create a new local project from a template.
@@ -97,6 +195,7 @@ pub async fn quick_create_project(
     if clean_name.is_empty() {
         return Err(anyhow!("Project name must contain letters or numbers."));
     }
+    validate_safe_segment("project name", &clean_name)?;
 
     let www = PathBuf::from(&cfg.projects_dir);
     fs::create_dir_all(&www)?;
@@ -141,36 +240,49 @@ pub async fn quick_create_project(
         "wordpress" => {
             append_devdock_log("INFO", &format!("Downloading WordPress for '{}'", clean_name));
             let client = reqwest::Client::builder()
-                .user_agent("DevDock/1.0")
+                .user_agent("DevDock/1.3")
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(60))
                 .build()?;
-            let bytes = client
+            let resp = client
                 .get("https://wordpress.org/latest.zip")
                 .send()
-                .await?
-                .bytes()
-                .await?;
+                .await
+                .context("Failed to connect to wordpress.org")?;
+            if !resp.status().is_success() {
+                return Err(anyhow!(
+                    "WordPress download failed with HTTP {}",
+                    resp.status()
+                ));
+            }
+            let bytes = resp.bytes().await?;
             fs::create_dir_all(tmp_dir())?;
             let zip_file = tmp_dir().join(format!("wp-{}.zip", clean_name));
+            let stage = tmp_dir().join(format!("wp-extract-{}", clean_name));
             let mut f = File::create(&zip_file)?;
             f.write_all(&bytes)?;
             drop(f);
 
-            let stage = tmp_dir().join(format!("wp-extract-{}", clean_name));
             if stage.exists() {
                 let _ = fs::remove_dir_all(&stage);
             }
             fs::create_dir_all(&stage)?;
             let zp = zip_file.clone();
             let st = stage.clone();
-            tokio::task::spawn_blocking(move || extract_zip(&zp, &st)).await??;
-            let inner = stage.join("wordpress");
-            if inner.exists() {
-                fs::rename(&inner, &target_dir)?;
-            } else {
-                fs::rename(&stage, &target_dir)?;
-            }
+            let extract_res = tokio::task::spawn_blocking(move || extract_zip(&zp, &st)).await?;
             let _ = fs::remove_file(&zip_file);
+            if let Err(e) = extract_res {
+                let _ = fs::remove_dir_all(&stage);
+                return Err(e);
+            }
+            let inner = stage.join("wordpress");
+            let move_res = if inner.exists() {
+                move_dir_cross_volume(&inner, &target_dir)
+            } else {
+                move_dir_cross_volume(&stage, &target_dir)
+            };
             let _ = fs::remove_dir_all(&stage);
+            move_res?;
         }
         "laravel" => {
             if !cfg.active_versions.contains_key("php") || !cfg.active_versions.contains_key("composer") {
@@ -333,4 +445,32 @@ pub async fn quick_create_project(
         clean_name.to_lowercase(),
         cfg.domain_suffix.trim_start_matches('.')
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_escape_ps_single_quoted_neutralizes_injection() {
+        let evil = "3.13'; Start-Process calc; '\n";
+        let escaped = escape_ps_single_quoted(evil);
+        assert_eq!(escaped, "3.13''; Start-Process calc; ''");
+        assert!(!escaped.contains('\n'));
+    }
+
+    #[test]
+    fn test_open_http_url_blocks_dangerous_schemes() {
+        assert!(open_http_url("file:///C:/Windows/System32/calc.exe").is_err());
+        assert!(open_http_url("javascript:alert(1)").is_err());
+        assert!(open_http_url("cmd.exe /c whoami").is_err());
+        assert!(open_http_url("https://myapp.test/foo bar").is_err());
+    }
+
+    #[test]
+    fn test_open_in_vscode_rejects_invalid_and_missing_paths() {
+        assert!(open_in_vscode("").is_err());
+        assert!(open_in_vscode("C:\\nonexistent_devdock_path_12345 & calc").is_err());
+        assert!(open_in_vscode("foo\0bar").is_err());
+    }
 }
