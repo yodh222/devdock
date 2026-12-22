@@ -35,6 +35,7 @@ async fn get_app_data_path() -> Result<String, String> {
 
 #[tauri::command]
 async fn update_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
+    config::validate_config(&config).map_err(|e| e.to_string())?;
     ensure_directories(&config).map_err(|e| e.to_string())?;
     save_config(&config).map_err(|e| e.to_string())?;
     {
@@ -91,6 +92,16 @@ async fn switch_runtime_version(
     tool_id: String,
     version: String,
 ) -> Result<AppConfig, String> {
+    config::validate_safe_segment("tool_id", &tool_id).map_err(|e| e.to_string())?;
+    config::validate_safe_segment("version", &version).map_err(|e| e.to_string())?;
+    let installed = config::list_installed_versions(&tool_id);
+    if !installed.iter().any(|v| v == &version) {
+        return Err(format!(
+            "Version '{}' of '{}' is not installed.",
+            version, tool_id
+        ));
+    }
+
     let was_running = {
         let procs = state.processes.read().await;
         procs.contains_key(&tool_id)
@@ -258,7 +269,7 @@ async fn unlink_project(state: State<'_, AppState>, domain: String) -> Result<Ve
 async fn open_site_url(state: State<'_, AppState>, url: String) -> Result<(), String> {
     // Auto-start Nginx & PHP if installed and not yet running so browser never hangs!
     let _ = services::ensure_web_stack_running(&state).await;
-    tools::open_path_or_url(&url).map_err(|e| e.to_string())
+    tools::open_http_url(&url).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -289,7 +300,7 @@ async fn open_db_manager(state: State<'_, AppState>, tool_id: String) -> Result<
                 "http://127.0.0.1:{}/?server=127.0.0.1:{}&username=root",
                 cfg.ports.adminer, cfg.ports.mariadb
             );
-            tools::open_path_or_url(&url).map_err(|e| e.to_string())?;
+            tools::open_http_url(&url).map_err(|e| e.to_string())?;
             Ok(format!("Opened Adminer at {}", url))
         }
         "phpmyadmin" => {
@@ -298,7 +309,7 @@ async fn open_db_manager(state: State<'_, AppState>, tool_id: String) -> Result<
                 .map_err(|e| e.to_string())?;
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             let url = format!("http://127.0.0.1:{}/", cfg.ports.phpmyadmin);
-            tools::open_path_or_url(&url).map_err(|e| e.to_string())?;
+            tools::open_http_url(&url).map_err(|e| e.to_string())?;
             Ok(format!("Opened phpMyAdmin at {}", url))
         }
         _ => Err(format!("Unknown DB manager: {}", tool_id)),
