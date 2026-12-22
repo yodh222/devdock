@@ -38,6 +38,8 @@ export interface AppConfig {
   theme: "dark" | "light" | string;
   autoStartServices: boolean;
   minimizeToTray: boolean;
+  updateMode: "auto" | "manual" | string;
+  autoCheckUpdates: boolean;
   ports: ServicePorts;
   activeVersions: Record<string, string>;
   enabledServices: string[];
@@ -178,6 +180,28 @@ export interface EnvOverview {
   shims: ShimInfo[];
   pathEntries: PathEntryInfo[];
   userVars: EnvVarEntry[];
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  publishedAt: string | null;
+  releaseUrl: string;
+  downloadUrl: string | null;
+  assetName: string | null;
+  assetSizeBytes: number;
+}
+
+export interface AppUpdateProgressEvent {
+  version: string;
+  stage: "downloading" | "launching" | "done" | "error";
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  message: string;
 }
 
 export interface ToastItem {
