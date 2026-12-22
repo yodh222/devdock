@@ -5,6 +5,8 @@ import type {
   AppConfig,
   AppUpdateInfo,
   AppUpdateProgressEvent,
+  AutoResolveReport,
+  DiagnosticIssue,
   DownloadProgressEvent,
   EnvOverview,
   LogFileInfo,
@@ -79,6 +81,12 @@ export const api = {
 
   scanPorts: () => invoke<PortEntry[]>("scan_ports"),
   killPortProcess: (pid: number) => invoke<string>("kill_port_process", { pid }),
+  autoResolvePorts: (strategy: "smart" | "shift_only" = "smart") =>
+    invoke<AutoResolveReport>("auto_resolve_ports", { strategy }),
+  runDiagnostics: () => invoke<DiagnosticIssue[]>("run_diagnostics"),
+  fixDiagnosticIssue: (issueId: string) =>
+    invoke<string>("fix_diagnostic_issue", { issueId }),
+  autoFixAllIssues: () => invoke<string[]>("auto_fix_all_issues"),
   getSystemTelemetry: () => invoke<SystemTelemetry>("get_system_telemetry"),
   syncWindowsPath: (enable: boolean) =>
     invoke<string>("sync_windows_path", { enable }),
