@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Terminal,
   Unlink,
+  Wand2,
 } from "lucide-react";
 import type { SiteInfo, SslStatus } from "../types";
 
@@ -36,6 +37,7 @@ interface SitesPageProps {
   onOpenExternal: (target: string) => void;
   onOpenVscode: (path: string) => void;
   onOpenTerminal: (dir: string) => void;
+  onAutoWireEnv: (projectPath: string, siteUrl: string) => void;
 }
 
 export function SitesPage({
@@ -56,6 +58,7 @@ export function SitesPage({
   onOpenExternal,
   onOpenVscode,
   onOpenTerminal,
+  onAutoWireEnv,
 }: SitesPageProps) {
   const [query, setQuery] = useState("");
 
@@ -256,6 +259,15 @@ export function SitesPage({
                     <LockOpen className="w-3 h-3" />
                   )}
                   SSL
+                </button>
+
+                <button
+                  onClick={() => onAutoWireEnv(site.path, site.url)}
+                  title="1-Click Sync .env (auto-wire APP_URL, MariaDB, Redis & Mailpit ports + create DB)"
+                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border border-purple-500/35 bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20 transition cursor-pointer flex items-center gap-1"
+                >
+                  <Wand2 className="w-3 h-3" />
+                  Sync .env
                 </button>
 
                 <button
