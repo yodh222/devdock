@@ -1,6 +1,6 @@
 use crate::config::{
     AppConfig, active_tool_root, append_devdock_log, build_isolated_path, data_dir, etc_dir,
-    find_tool_executable, logs_dir, tmp_dir,
+    find_tool_executable, is_devdock_binary_path, logs_dir, tmp_dir,
 };
 use crate::state::{AppState, RunningProcess};
 use anyhow::{anyhow, Context, Result};
@@ -45,6 +45,93 @@ fn port_for_service(cfg: &AppConfig, service_id: &str) -> u16 {
     }
 }
 
+pub fn service_id_for_exe_name(exe_name: &str) -> Option<&'static str> {
+    match exe_name.to_ascii_lowercase().as_str() {
+        "nginx.exe" => Some("nginx"),
+        "httpd.exe" => Some("apache"),
+        "php-cgi.exe" => Some("php"),
+        "mariadbd.exe" | "mysqld.exe" => Some("mariadb"),
+        "postgres.exe" => Some("postgres"),
+        "redis-server.exe" => Some("redis"),
+        "mailpit.exe" => Some("mailpit"),
+        _ => None,
+    }
+}
+
+/// Adopts any running processes whose executable lives inside `%LOCALAPPDATA%\DevDock\bin\`.
+/// This seamlessly re-attaches services that survived a DevDock restart or upgrade so they
+/// are never misclassified as external port conflicts and can be stopped/restarted cleanly.
+pub async fn adopt_orphaned_devdock_processes(state: &AppState) -> Vec<String> {
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+
+    let mut procs = state.processes.write().await;
+    let mut adopted = Vec::new();
+
+    for (pid, proc_info) in sys.processes() {
+        let Some(exe_path) = proc_info.exe() else {
+            continue;
+        };
+        if !is_devdock_binary_path(exe_path) {
+            continue;
+        }
+        let exe_name = proc_info.name().to_string_lossy();
+        let Some(svc_id) = service_id_for_exe_name(&exe_name) else {
+            continue;
+        };
+        if !procs.contains_key(svc_id) {
+            procs.insert(
+                svc_id.to_string(),
+                RunningProcess {
+                    pid: pid.as_u32(),
+                    started_at: Instant::now(),
+                    child: None,
+                },
+            );
+            adopted.push(format!("{} (PID {})", svc_id, pid.as_u32()));
+        }
+    }
+
+    if !adopted.is_empty() {
+        append_devdock_log(
+            "INFO",
+            &format!("Adopted existing DevDock processes: {}", adopted.join(", ")),
+        );
+    }
+    adopted
+}
+
+/// Removes stale PID/lock files left behind after an abrupt shutdown (common XAMPP issue).
+pub fn cleanup_stale_pid_files(service_id: &str) {
+    match service_id {
+        "nginx" => {
+            let pid = etc_dir().join("nginx").join("nginx.pid");
+            if pid.exists() {
+                let _ = fs::remove_file(pid);
+            }
+        }
+        "postgres" => {
+            let pid = data_dir().join("postgres").join("postmaster.pid");
+            if pid.exists() {
+                let _ = fs::remove_file(pid);
+            }
+        }
+        "mariadb" => {
+            let db_dir = data_dir().join("mariadb");
+            if let Ok(entries) = fs::read_dir(&db_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    if name.ends_with(".pid") || name == "tc.log" {
+                        let _ = fs::remove_file(p);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn is_port_open(port: u16) -> bool {
     if port == 0 {
         return false;
@@ -68,6 +155,24 @@ pub async fn get_services_status(state: &AppState) -> Vec<ServiceStatus> {
         }
         sys.process(Pid::from_u32(rp.pid)).is_some()
     });
+
+    // Auto-adopt any running DevDock binaries not yet tracked in memory
+    for (pid, proc_info) in sys.processes() {
+        let Some(exe_path) = proc_info.exe() else {
+            continue;
+        };
+        if !is_devdock_binary_path(exe_path) {
+            continue;
+        }
+        let exe_name = proc_info.name().to_string_lossy();
+        if let Some(svc_id) = service_id_for_exe_name(&exe_name) {
+            procs.entry(svc_id.to_string()).or_insert_with(|| RunningProcess {
+                pid: pid.as_u32(),
+                started_at: Instant::now(),
+                child: None,
+            });
+        }
+    }
 
     let defs = [
         (
@@ -336,7 +441,8 @@ fn open_log_file(name: &str) -> Result<Stdio> {
 }
 
 pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
-    let cfg = state.config.read().await.clone();
+    // First adopt any orphaned DevDock processes so we don't spawn duplicates
+    let _ = adopt_orphaned_devdock_processes(state).await;
 
     {
         let procs = state.processes.read().await;
@@ -344,6 +450,27 @@ pub async fn start_service(state: &AppState, service_id: &str) -> Result<()> {
             return Ok(());
         }
     }
+
+    // Auto-resolve external port conflicts if enabled in Settings
+    {
+        let auto_resolve = state.config.read().await.auto_resolve_conflicts;
+        if auto_resolve {
+            let port_now = {
+                let guard = state.config.read().await;
+                port_for_service(&guard, service_id)
+            };
+            if port_now != 0 && is_port_open(port_now) {
+                let _ = crate::doctor::auto_resolve_port_conflicts(state, "smart").await;
+                // Re-check if adoption attached this service
+                if state.processes.read().await.contains_key(service_id) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    cleanup_stale_pid_files(service_id);
+    let cfg = state.config.read().await.clone();
 
     let port = port_for_service(&cfg, service_id);
     if port == 0 {
