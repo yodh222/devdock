@@ -31,7 +31,9 @@ use vhosts::{SiteInfo, SslStatus};
 
 #[tauri::command]
 async fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
-    Ok(state.config.read().await.clone())
+    let mut cfg = state.config.read().await.clone();
+    cfg.launch_at_startup = env_manager::get_windows_startup_enabled();
+    Ok(cfg)
 }
 
 #[tauri::command]
@@ -100,6 +102,8 @@ async fn install_app_update(
 async fn update_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
     config::validate_config(&config).map_err(|e| e.to_string())?;
     ensure_directories(&config).map_err(|e| e.to_string())?;
+    env_manager::set_windows_startup_enabled(config.launch_at_startup)
+        .map_err(|e| e.to_string())?;
     save_config(&config).map_err(|e| e.to_string())?;
     {
         let mut cfg = state.config.write().await;
@@ -604,42 +608,70 @@ async fn clear_log(log_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn list_databases(state: State<'_, AppState>) -> Result<Vec<DatabaseInfo>, String> {
+async fn list_databases(
+    state: State<'_, AppState>,
+    engine: Option<String>,
+) -> Result<Vec<DatabaseInfo>, String> {
     let cfg = state.config.read().await.clone();
-    tokio::task::spawn_blocking(move || databases::list_mariadb_databases(&cfg))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+    let eng = engine.unwrap_or_else(|| "mariadb".to_string());
+    tokio::task::spawn_blocking(move || match eng.as_str() {
+        "postgres" => databases::list_postgres_databases(&cfg),
+        _ => databases::list_mariadb_databases(&cfg),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn create_database(state: State<'_, AppState>, name: String) -> Result<String, String> {
+async fn create_database(
+    state: State<'_, AppState>,
+    name: String,
+    engine: Option<String>,
+) -> Result<String, String> {
     let cfg = state.config.read().await.clone();
-    tokio::task::spawn_blocking(move || databases::create_mariadb_database(&cfg, &name))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+    let eng = engine.unwrap_or_else(|| "mariadb".to_string());
+    tokio::task::spawn_blocking(move || match eng.as_str() {
+        "postgres" => databases::create_postgres_database(&cfg, &name),
+        _ => databases::create_mariadb_database(&cfg, &name),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn drop_database(state: State<'_, AppState>, name: String) -> Result<String, String> {
+async fn drop_database(
+    state: State<'_, AppState>,
+    name: String,
+    engine: Option<String>,
+) -> Result<String, String> {
     let cfg = state.config.read().await.clone();
-    tokio::task::spawn_blocking(move || databases::drop_mariadb_database(&cfg, &name))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+    let eng = engine.unwrap_or_else(|| "mariadb".to_string());
+    tokio::task::spawn_blocking(move || match eng.as_str() {
+        "postgres" => databases::drop_postgres_database(&cfg, &name),
+        _ => databases::drop_mariadb_database(&cfg, &name),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn backup_database(
     state: State<'_, AppState>,
     name: String,
+    engine: Option<String>,
 ) -> Result<BackupFileInfo, String> {
     let cfg = state.config.read().await.clone();
-    tokio::task::spawn_blocking(move || databases::backup_mariadb_database(&cfg, &name))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+    let eng = engine.unwrap_or_else(|| "mariadb".to_string());
+    tokio::task::spawn_blocking(move || match eng.as_str() {
+        "postgres" => databases::backup_postgres_database(&cfg, &name),
+        _ => databases::backup_mariadb_database(&cfg, &name),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -654,10 +686,13 @@ async fn restore_db_backup(
     state: State<'_, AppState>,
     db_name: String,
     sql_path: String,
+    engine: Option<String>,
 ) -> Result<String, String> {
     let cfg = state.config.read().await.clone();
-    tokio::task::spawn_blocking(move || {
-        databases::restore_mariadb_sql_file(&cfg, &db_name, &sql_path)
+    let eng = engine.unwrap_or_else(|| "mariadb".to_string());
+    tokio::task::spawn_blocking(move || match eng.as_str() {
+        "postgres" => databases::restore_postgres_sql_file(&cfg, &db_name, &sql_path),
+        _ => databases::restore_mariadb_sql_file(&cfg, &db_name, &sql_path),
     })
     .await
     .map_err(|e| e.to_string())?
