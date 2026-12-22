@@ -17,6 +17,8 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { SitesPage } from "./pages/SitesPage";
 import type {
   AppConfig,
+  AppUpdateInfo,
+  AppUpdateProgressEvent,
   DownloadProgressEvent,
   NavTab,
   PortEntry,
@@ -32,6 +34,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("overview");
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [appDataPath, setAppDataPath] = useState("");
+  const [appVersion, setAppVersion] = useState("");
+  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [appUpdateProgress, setAppUpdateProgress] =
+    useState<AppUpdateProgressEvent | null>(null);
+  const [checkingAppUpdate, setCheckingAppUpdate] = useState(false);
+  const [installingAppUpdate, setInstallingAppUpdate] = useState(false);
   const [services, setServices] = useState<ServiceStatus[]>([]);
   const [runtimes, setRuntimes] = useState<RuntimeToolView[]>([]);
   const [sites, setSites] = useState<SiteInfo[]>([]);
@@ -113,6 +121,7 @@ export default function App() {
     void refreshPorts();
     void refreshTelemetry();
     void api.getAppDataPath().then(setAppDataPath).catch(() => {});
+    void api.getAppVersion().then(setAppVersion).catch(() => {});
 
     const svcInterval = setInterval(() => {
       void api.getServicesStatus().then(setServices).catch(() => {});
@@ -132,6 +141,8 @@ export default function App() {
   useEffect(() => {
     let unlistenDl: (() => void) | undefined;
     let unlistenCat: (() => void) | undefined;
+    let unlistenAppUpd: (() => void) | undefined;
+    let unlistenAppUpdProg: (() => void) | undefined;
     void api
       .onDownloadProgress((ev) => {
         const key = `${ev.toolId}:${ev.version}`;
@@ -164,9 +175,41 @@ export default function App() {
       })
       .catch(() => {});
 
+    void api
+      .onAppUpdateAvailable((info) => {
+        setAppUpdate(info);
+        if (info.updateAvailable) {
+          notify(
+            "info",
+            `DevDock v${info.latestVersion} is available!`,
+            "Open Settings → DevDock Version & Updates to install."
+          );
+        }
+      })
+      .then((fn) => {
+        unlistenAppUpd = fn;
+      })
+      .catch(() => {});
+
+    void api
+      .onAppUpdateProgress((ev) => {
+        setAppUpdateProgress(ev);
+        if (ev.stage === "done") {
+          notify("success", `DevDock v${ev.version}`, ev.message);
+        } else if (ev.stage === "error") {
+          notify("error", `DevDock update failed`, ev.message);
+        }
+      })
+      .then((fn) => {
+        unlistenAppUpdProg = fn;
+      })
+      .catch(() => {});
+
     return () => {
       unlistenDl?.();
       unlistenCat?.();
+      unlistenAppUpd?.();
+      unlistenAppUpdProg?.();
     };
   }, [notify, refreshCore]);
 
@@ -397,6 +440,47 @@ export default function App() {
     }
   };
 
+  const handleCheckAppUpdate = async () => {
+    setCheckingAppUpdate(true);
+    try {
+      const info = await api.checkAppUpdate();
+      setAppUpdate(info);
+      if (info.updateAvailable) {
+        notify(
+          "success",
+          `DevDock v${info.latestVersion} available`,
+          "Click Update to download and install."
+        );
+      } else {
+        notify(
+          "info",
+          "DevDock is up to date",
+          `You are running the latest version (v${info.currentVersion}).`
+        );
+      }
+    } catch (e) {
+      notify("error", "Update check failed", String(e));
+    } finally {
+      setCheckingAppUpdate(false);
+    }
+  };
+
+  const handleInstallAppUpdate = async () => {
+    if (appUpdate && !appUpdate.downloadUrl) {
+      safeOpenExternal(appUpdate.releaseUrl);
+      return;
+    }
+    setInstallingAppUpdate(true);
+    try {
+      const msg = await api.installAppUpdate(false);
+      notify("success", "Update Ready", msg);
+    } catch (e) {
+      notify("error", "App update failed", String(e));
+    } finally {
+      setInstallingAppUpdate(false);
+    }
+  };
+
   const handleSyncPath = async (enable: boolean) => {
     try {
       const msg = await api.syncWindowsPath(enable);
@@ -510,6 +594,8 @@ export default function App() {
         <Sidebar
           activeTab={activeTab}
           onSelectTab={setActiveTab}
+          appVersion={appVersion}
+          appUpdateAvailable={Boolean(appUpdate?.updateAvailable)}
           runningCount={runningCount}
           installedServiceCount={installedServiceCount}
           updatesCount={updatesCount}
@@ -625,11 +711,18 @@ export default function App() {
               <SettingsPage
                 config={config}
                 appDataPath={appDataPath}
+                appVersion={appVersion}
+                appUpdate={appUpdate}
+                appUpdateProgress={appUpdateProgress}
+                checkingAppUpdate={checkingAppUpdate}
+                installingAppUpdate={installingAppUpdate}
                 telemetry={telemetry}
                 sslStatus={sslStatus}
                 onSaveConfig={handleSaveConfig}
                 onSyncPath={handleSyncPath}
                 onTrustCa={handleTrustCa}
+                onCheckAppUpdate={handleCheckAppUpdate}
+                onInstallAppUpdate={handleInstallAppUpdate}
                 onOpenExternal={safeOpenExternal}
               />
             )}
