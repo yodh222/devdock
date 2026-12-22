@@ -78,6 +78,7 @@ export function Sidebar({
       badge: updatesCount > 0 ? updatesCount : undefined,
       badgeTone: "amber",
     },
+    { id: "databases", label: "Databases", icon: Database },
     { id: "env", label: "Env & PATH", icon: TerminalSquare },
     { id: "sites", label: "Sites & SSL", icon: Globe },
     { id: "php", label: "PHP & Ext", icon: SlidersHorizontal },
