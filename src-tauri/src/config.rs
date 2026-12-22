@@ -1,6 +1,6 @@
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -226,13 +226,155 @@ pub fn ensure_directories(cfg: &AppConfig) -> Result<()> {
     Ok(())
 }
 
+pub fn is_windows_reserved_name(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        base.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Validates that a single path segment (tool_id, version, project name, etc.)
+/// cannot traverse directories or inject special characters.
+pub fn validate_safe_segment(label: &str, value: &str) -> Result<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("{} cannot be empty.", label));
+    }
+    if trimmed.len() > 128 {
+        return Err(anyhow!("{} is too long (max 128 characters).", label));
+    }
+    if trimmed == "." || trimmed == ".." || trimmed.contains("..") {
+        return Err(anyhow!("{} contains forbidden path traversal sequence.", label));
+    }
+    if trimmed.ends_with('.') || trimmed.ends_with(' ') {
+        return Err(anyhow!("{} cannot end with a dot or space on Windows.", label));
+    }
+    if trimmed.chars().any(|c| {
+        c == '/'
+            || c == '\\'
+            || c == ':'
+            || c == '\0'
+            || c == '"'
+            || c == '<'
+            || c == '>'
+            || c == '|'
+            || c == '*'
+            || c == '?'
+            || c.is_control()
+    }) {
+        return Err(anyhow!("{} contains invalid characters.", label));
+    }
+    if is_windows_reserved_name(trimmed) {
+        return Err(anyhow!("{} uses a reserved Windows device name.", label));
+    }
+    Ok(())
+}
+
+/// Validates an AppConfig before persisting or applying it.
+pub fn validate_config(cfg: &AppConfig) -> Result<()> {
+    let projects_dir = cfg.projects_dir.trim();
+    if projects_dir.is_empty() {
+        return Err(anyhow!("Projects root directory cannot be empty."));
+    }
+    if projects_dir
+        .chars()
+        .any(|c| c == '\0' || c == '\r' || c == '\n' || c == '"')
+    {
+        return Err(anyhow!("Projects root directory contains invalid characters."));
+    }
+
+    let suffix = cfg.domain_suffix.trim().trim_start_matches('.');
+    if suffix.is_empty()
+        || suffix.len() > 63
+        || !suffix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        || suffix.starts_with('-')
+        || suffix.ends_with('-')
+    {
+        return Err(anyhow!(
+            "Invalid domain suffix '{}'. Use letters, numbers, and hyphens only (e.g. 'test').",
+            cfg.domain_suffix
+        ));
+    }
+
+    if !matches!(cfg.active_web_server.as_str(), "nginx" | "apache") {
+        return Err(anyhow!(
+            "Unsupported web server '{}'. Expected 'nginx' or 'apache'.",
+            cfg.active_web_server
+        ));
+    }
+
+    let port_list = [
+        ("HTTP", cfg.ports.http),
+        ("HTTPS", cfg.ports.https),
+        ("PHP-CGI", cfg.ports.php_cgi),
+        ("MariaDB", cfg.ports.mariadb),
+        ("PostgreSQL", cfg.ports.postgres),
+        ("Redis", cfg.ports.redis),
+        ("Mailpit UI", cfg.ports.mailpit_http),
+        ("Mailpit SMTP", cfg.ports.mailpit_smtp),
+        ("Adminer", cfg.ports.adminer),
+        ("phpMyAdmin", cfg.ports.phpmyadmin),
+    ];
+
+    let mut used_ports: HashSet<u16> = HashSet::new();
+    for (name, port) in port_list {
+        if port == 0 {
+            return Err(anyhow!("Port for {} cannot be 0.", name));
+        }
+        if !used_ports.insert(port) {
+            return Err(anyhow!(
+                "Duplicate port {} configured (conflict on {}). Every service must use a unique port.",
+                port,
+                name
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 pub fn load_config() -> AppConfig {
     let path = config_path();
     let mut cfg = if path.exists() {
-        fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<AppConfig>(&raw).ok())
-            .unwrap_or_default()
+        match fs::read_to_string(&path) {
+            Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    let backup = app_data_dir().join("config.json.bak");
+                    let _ = fs::copy(&path, &backup);
+                    append_devdock_log(
+                        "WARN",
+                        "Corrupted config.json detected — backed up to config.json.bak and reset to defaults",
+                    );
+                    AppConfig::default()
+                }
+            },
+            Err(_) => AppConfig::default(),
+        }
     } else {
         AppConfig::default()
     };
@@ -250,7 +392,13 @@ pub fn save_config(cfg: &AppConfig) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(cfg)?;
-    fs::write(&path, json)?;
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, &json)?;
+    if fs::rename(&tmp_path, &path).is_err() {
+        // Fallback on Windows if destination is locked/exists
+        fs::write(&path, &json)?;
+        let _ = fs::remove_file(&tmp_path);
+    }
     Ok(())
 }
 
@@ -327,7 +475,13 @@ pub fn sync_installed_active_versions(cfg: &mut AppConfig) {
 
 /// Returns the root folder of an active installed runtime (unwrapping single nested folder if present).
 pub fn active_tool_root(cfg: &AppConfig, tool_id: &str) -> Option<PathBuf> {
+    if validate_safe_segment("tool_id", tool_id).is_err() {
+        return None;
+    }
     let version = cfg.active_versions.get(tool_id)?;
+    if validate_safe_segment("version", version).is_err() {
+        return None;
+    }
     let base = bin_dir().join(tool_id).join(version);
     if !base.exists() {
         return None;
@@ -419,4 +573,55 @@ pub fn append_devdock_log(level: &str, message: &str) {
         .append(true)
         .open(log_file)
         .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_safe_segment_rejects_traversal_and_reserved() {
+        assert!(validate_safe_segment("tool", "php").is_ok());
+        assert!(validate_safe_segment("version", "8.4.5").is_ok());
+        assert!(validate_safe_segment("tool", "..").is_err());
+        assert!(validate_safe_segment("tool", "../data").is_err());
+        assert!(validate_safe_segment("tool", "foo\\bar").is_err());
+        assert!(validate_safe_segment("tool", "foo/bar").is_err());
+        assert!(validate_safe_segment("tool", "php\0").is_err());
+        assert!(validate_safe_segment("tool", "CON").is_err());
+        assert!(validate_safe_segment("tool", "nul.txt").is_err());
+        assert!(validate_safe_segment("tool", "com1").is_err());
+        assert!(validate_safe_segment("tool", "").is_err());
+        assert!(validate_safe_segment("tool", "foo.").is_err());
+    }
+
+    #[test]
+    fn test_validate_config_rejects_bad_ports_and_suffix() {
+        let valid = AppConfig::default();
+        assert!(validate_config(&valid).is_ok());
+
+        let mut zero_port = AppConfig::default();
+        zero_port.ports.http = 0;
+        assert!(validate_config(&zero_port).is_err());
+
+        let mut dup_port = AppConfig::default();
+        dup_port.ports.https = dup_port.ports.http;
+        assert!(validate_config(&dup_port).is_err());
+
+        let mut bad_suffix = AppConfig::default();
+        bad_suffix.domain_suffix = "test; evil".to_string();
+        assert!(validate_config(&bad_suffix).is_err());
+
+        let mut empty_dir = AppConfig::default();
+        empty_dir.projects_dir = "   ".to_string();
+        assert!(validate_config(&empty_dir).is_err());
+
+        let mut bad_dir = AppConfig::default();
+        bad_dir.projects_dir = "C:\\www\"\nlisten 9999;".to_string();
+        assert!(validate_config(&bad_dir).is_err());
+
+        let mut bad_web = AppConfig::default();
+        bad_web.active_web_server = "iis".to_string();
+        assert!(validate_config(&bad_web).is_err());
+    }
 }
