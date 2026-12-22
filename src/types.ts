@@ -38,6 +38,7 @@ export interface AppConfig {
   activeWebServer: string;
   theme: "dark" | "light" | string;
   autoStartServices: boolean;
+  launchAtStartup: boolean;
   minimizeToTray: boolean;
   updateMode: "auto" | "manual" | string;
   autoCheckUpdates: boolean;
@@ -229,11 +230,13 @@ export interface DatabaseInfo {
   tablesCount: number;
   sizeMb: number;
   isSystem: boolean;
+  engine: "mariadb" | "postgres" | string;
 }
 
 export interface BackupFileInfo {
   filename: string;
   dbName: string;
+  engine: "mariadb" | "postgres" | string;
   path: string;
   sizeBytes: number;
   modifiedAt: string;
