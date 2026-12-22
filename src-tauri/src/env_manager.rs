@@ -240,15 +240,56 @@ pub fn list_user_env_vars() -> Result<Vec<EnvVarEntry>> {
     Ok(Vec::new())
 }
 
-#[cfg(target_os = "windows")]
-pub fn set_user_env_var(name: &str, value: &str) -> Result<()> {
-    let clean_name = name.trim();
-    if clean_name.is_empty() {
+pub fn validate_env_var_name(name: &str) -> Result<String> {
+    let clean = name.trim();
+    if clean.is_empty() {
         return Err(anyhow!("Variable name cannot be empty."));
     }
-    if clean_name.eq_ignore_ascii_case("Path") {
+    if clean.len() > 255 {
+        return Err(anyhow!("Variable name is too long (max 255 characters)."));
+    }
+    if clean.eq_ignore_ascii_case("Path") {
         return Err(anyhow!("Use the PATH list manager to edit Path."));
     }
+    if clean
+        .chars()
+        .any(|c| c == '=' || c == '\0' || c.is_control())
+    {
+        return Err(anyhow!(
+            "Variable name contains forbidden characters ('=', NUL, or control chars)."
+        ));
+    }
+    Ok(clean.to_string())
+}
+
+pub fn validate_env_var_value(value: &str) -> Result<()> {
+    if value.contains('\0') {
+        return Err(anyhow!("Variable value cannot contain NUL bytes."));
+    }
+    Ok(())
+}
+
+pub fn validate_path_entry(entry: &str) -> Result<String> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("PATH entry cannot be empty."));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c == ';' || c == '\0' || c.is_control())
+    {
+        return Err(anyhow!(
+            "PATH entry '{}' contains forbidden characters (';', NUL, or newlines).",
+            trimmed
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_user_env_var(name: &str, value: &str) -> Result<()> {
+    let clean_name = validate_env_var_name(name)?;
+    validate_env_var_value(value)?;
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let (env, _) = hkcu
@@ -260,14 +301,14 @@ pub fn set_user_env_var(name: &str, value: &str) -> Result<()> {
         wide.push(0);
         let bytes: Vec<u8> = wide.iter().flat_map(|w| w.to_le_bytes()).collect();
         env.set_raw_value(
-            clean_name,
+            &clean_name,
             &RegValue {
                 bytes: bytes.into(),
                 vtype: RegType::REG_EXPAND_SZ,
             },
         )?;
     } else {
-        env.set_value(clean_name, &value)?;
+        env.set_value(&clean_name, &value)?;
     }
 
     broadcast_env_change();
@@ -276,21 +317,20 @@ pub fn set_user_env_var(name: &str, value: &str) -> Result<()> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn set_user_env_var(_name: &str, _value: &str) -> Result<()> {
+pub fn set_user_env_var(name: &str, value: &str) -> Result<()> {
+    let _ = validate_env_var_name(name)?;
+    validate_env_var_value(value)?;
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
 pub fn delete_user_env_var(name: &str) -> Result<()> {
-    let clean_name = name.trim();
-    if clean_name.eq_ignore_ascii_case("Path") {
-        return Err(anyhow!("Cannot delete Windows Path variable."));
-    }
+    let clean_name = validate_env_var_name(name)?;
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let env = hkcu
         .open_subkey_with_flags("Environment", KEY_WRITE)
         .context("Failed to open HKCU\\Environment")?;
-    env.delete_value(clean_name)
+    env.delete_value(&clean_name)
         .with_context(|| format!("Failed to delete {}", clean_name))?;
     broadcast_env_change();
     append_devdock_log("INFO", &format!("Deleted Windows User env var {}", clean_name));
@@ -298,7 +338,8 @@ pub fn delete_user_env_var(name: &str) -> Result<()> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn delete_user_env_var(_name: &str) -> Result<()> {
+pub fn delete_user_env_var(name: &str) -> Result<()> {
+    let _ = validate_env_var_name(name)?;
     Ok(())
 }
 
@@ -306,13 +347,13 @@ pub fn update_user_path_entries(entries: Vec<String>) -> Result<()> {
     let mut deduped = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for entry in entries {
-        let trimmed = entry.trim().to_string();
-        if trimmed.is_empty() {
+        if entry.trim().is_empty() {
             continue;
         }
-        let key = trimmed.trim_end_matches('\\').to_lowercase();
+        let validated = validate_path_entry(&entry)?;
+        let key = validated.trim_end_matches('\\').to_lowercase();
         if seen.insert(key) {
-            deduped.push(trimmed);
+            deduped.push(validated);
         }
     }
     write_raw_user_path(&deduped.join(";"))?;
@@ -321,4 +362,30 @@ pub fn update_user_path_entries(entries: Vec<String>) -> Result<()> {
         &format!("Updated Windows User PATH ({} entries)", deduped.len()),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_env_var_validation_blocks_corruption() {
+        assert!(validate_env_var_name("JAVA_HOME").is_ok());
+        assert!(validate_env_var_name("").is_err());
+        assert!(validate_env_var_name("PATH").is_err());
+        assert!(validate_env_var_name("FOO=BAR").is_err());
+        assert!(validate_env_var_name("FOO\0BAR").is_err());
+        assert!(validate_env_var_name("FOO\nBAR").is_err());
+
+        assert!(validate_env_var_value("C:\\jdk-21").is_ok());
+        assert!(validate_env_var_value("bad\0truncated").is_err());
+    }
+
+    #[test]
+    fn test_path_entry_validation_blocks_nul_and_semicolon() {
+        assert!(validate_path_entry(r"C:\Program Files\Git\cmd").is_ok());
+        assert!(validate_path_entry(r"C:\foo;C:\bar").is_err());
+        assert!(validate_path_entry("C:\\foo\0bar").is_err());
+        assert!(validate_path_entry("C:\\foo\r\nbar").is_err());
+    }
 }
