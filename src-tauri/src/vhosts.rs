@@ -757,4 +757,17 @@ mod tests {
         assert!(validate_nginx_path("D:\\Projects\\bad\"\nlisten 8080;").is_err());
         assert!(validate_nginx_path("D:\\Projects\\null\0byte").is_err());
     }
+
+    #[test]
+    fn test_fuzz_extreme_domains() {
+        let over_253 = format!("{}.test", "a".repeat(250));
+        assert!(validate_domain(&over_253).is_err());
+        let over_63_label = format!("{}.test", "a".repeat(64));
+        assert!(validate_domain(&over_63_label).is_err());
+        let max_63_label = format!("{}.test", "a".repeat(63));
+        assert!(validate_domain(&max_63_label).is_ok());
+        assert!(validate_domain("app.test} server { listen 1337;").is_err());
+        assert!(validate_domain("app\u{0000}.test").is_err());
+        assert!(validate_domain("app\u{202E}.test").is_err());
+    }
 }
