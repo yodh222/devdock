@@ -7,6 +7,7 @@ import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { ToastStack } from "./components/ToastStack";
 import { api } from "./lib/api";
+import { DatabasesPage } from "./pages/DatabasesPage";
 import { DoctorPage } from "./pages/DoctorPage";
 import { EnvPage } from "./pages/EnvPage";
 import { LogsPage } from "./pages/LogsPage";
@@ -559,6 +560,15 @@ export default function App() {
     }
   };
 
+  const handleAutoWireEnv = async (projectPath: string, siteUrl: string) => {
+    try {
+      const msg = await api.autoWireProjectEnv(projectPath, siteUrl);
+      notify("success", "Project .env Synced", msg);
+    } catch (e) {
+      notify("error", "Could not sync .env", String(e));
+    }
+  };
+
   const safeOpenTerminal = useCallback(
     (dir?: string) => {
       void api
@@ -649,6 +659,17 @@ export default function App() {
               />
             )}
 
+            {activeTab === "databases" && (
+              <DatabasesPage
+                mariadbService={services.find((s) => s.id === "mariadb")}
+                onStartMariaDb={() => handleStartService("mariadb")}
+                onInstallMariaDb={() => handleInstallRecommended("mariadb")}
+                onOpenDbManager={() => setDbModalOpen(true)}
+                onOpenExternal={safeOpenExternal}
+                onNotify={notify}
+              />
+            )}
+
             {activeTab === "env" && (
               <EnvPage
                 runtimes={runtimes}
@@ -682,6 +703,7 @@ export default function App() {
                     .catch((e) => notify("error", "VS Code not found", String(e)))
                 }
                 onOpenTerminal={(dir) => safeOpenTerminal(dir)}
+                onAutoWireEnv={(p, u) => void handleAutoWireEnv(p, u)}
               />
             )}
 
