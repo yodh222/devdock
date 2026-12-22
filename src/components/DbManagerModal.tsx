@@ -47,6 +47,8 @@ export function DbManagerModal({
       }
       await onOpenDbManager(id);
       onClose();
+    } catch {
+      // Parent handler displays toast notification; keep modal open
     } finally {
       setBusyId(null);
     }
