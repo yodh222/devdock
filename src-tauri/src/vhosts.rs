@@ -88,18 +88,69 @@ pub fn detect_framework(project_dir: &Path) -> (String, PathBuf) {
 }
 
 fn slugify_domain_part(folder_name: &str) -> String {
-    let slug: String = folder_name
-        .to_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    slug.trim_matches('-').to_string()
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for c in folder_name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+            last_dash = false;
+        } else if !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    slug.trim_matches('-').chars().take(63).collect()
+}
+
+/// Strictly validates an RFC-1123 local domain name to prevent Nginx config injection,
+/// Windows hosts file injection, and TLS certificate / config file path traversal.
+pub fn validate_domain(domain: &str) -> Result<()> {
+    let d = domain.trim();
+    if d.is_empty() || d.len() > 253 {
+        return Err(anyhow!("Domain '{}' must be between 1 and 253 characters.", domain));
+    }
+    if d.starts_with('.') || d.ends_with('.') || d.contains("..") {
+        return Err(anyhow!("Domain '{}' contains invalid dot placement.", domain));
+    }
+    if !d.contains('.') {
+        return Err(anyhow!("Domain '{}' must include a TLD (e.g. myapp.test).", domain));
+    }
+    for label in d.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err(anyhow!("Domain '{}' has an invalid label length.", domain));
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err(anyhow!(
+                "Domain label '{}' cannot start or end with a hyphen.",
+                label
+            ));
+        }
+        if !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(anyhow!(
+                "Domain '{}' contains forbidden characters (only a-z, 0-9, '-', '.' allowed).",
+                domain
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_nginx_comment(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn validate_nginx_path(path: &str) -> Result<String> {
+    if path.chars().any(|c| c == '"' || c == '\0' || c.is_control()) {
+        return Err(anyhow!(
+            "Path '{}' contains characters forbidden in Nginx configuration.",
+            path
+        ));
+    }
+    Ok(path.replace('\\', "/"))
 }
 
 fn build_site_info(
@@ -203,7 +254,13 @@ pub fn discover_sites(cfg: &AppConfig) -> Vec<SiteInfo> {
                     continue;
                 }
                 let slug = slugify_domain_part(&name);
-                let domain = format!("{}.{}", if slug.is_empty() { &name } else { &slug }, suffix);
+                if slug.is_empty() {
+                    continue;
+                }
+                let domain = format!("{}.{}", slug, suffix);
+                if validate_domain(&domain).is_err() {
+                    continue;
+                }
                 if !seen_domains.insert(domain.to_lowercase()) {
                     continue;
                 }
@@ -231,20 +288,22 @@ pub fn discover_sites(cfg: &AppConfig) -> Vec<SiteInfo> {
     sites
 }
 
-pub fn normalize_custom_domain(raw: &str, default_suffix: &str) -> String {
+pub fn normalize_custom_domain(raw: &str, default_suffix: &str) -> Result<String> {
     let cleaned = raw
         .trim()
         .trim_start_matches("https://")
         .trim_start_matches("http://")
         .trim_end_matches('/')
         .to_lowercase();
-    if cleaned.contains('.') {
+    let candidate = if cleaned.contains('.') {
         cleaned
     } else {
         let slug = slugify_domain_part(&cleaned);
-        let suf = default_suffix.trim_start_matches('.');
+        let suf = default_suffix.trim().trim_start_matches('.');
         format!("{}.{}", if slug.is_empty() { "app" } else { &slug }, suf)
-    }
+    };
+    validate_domain(&candidate)?;
+    Ok(candidate)
 }
 
 pub fn link_existing_project(
@@ -254,6 +313,14 @@ pub fn link_existing_project(
     doc_root: Option<String>,
     ssl_enabled: bool,
 ) -> Result<LinkedSite> {
+    if path.chars().any(|c| c == '"' || c == '\0' || c.is_control()) {
+        return Err(anyhow!("Project path contains invalid characters."));
+    }
+    if let Some(ref dr) = doc_root {
+        if dr.chars().any(|c| c == '"' || c == '\0' || c.is_control()) {
+            return Err(anyhow!("Document root contains invalid characters."));
+        }
+    }
     let dir = PathBuf::from(&path);
     if !dir.exists() || !dir.is_dir() {
         return Err(anyhow!("Folder does not exist: {}", path));
@@ -269,7 +336,7 @@ pub fn link_existing_project(
             &custom_domain
         },
         &cfg.domain_suffix,
-    );
+    )?;
 
     // Replace existing link with same domain or path
     cfg.linked_sites.retain(|s| {
@@ -342,6 +409,7 @@ pub fn ensure_root_ca() -> Result<(PathBuf, PathBuf)> {
 }
 
 pub fn ensure_site_cert(domain: &str) -> Result<(PathBuf, PathBuf)> {
+    validate_domain(domain)?;
     let (ca_cert_path, ca_key_path) = ensure_root_ca()?;
     let dir = certs_dir();
     let cert_path = dir.join(format!("{}.crt", domain));
@@ -474,7 +542,21 @@ pub fn regenerate_vhosts(cfg: &AppConfig) -> Result<usize> {
     let mut count = 0;
 
     for site in &sites {
-        let doc_root = site.doc_root.replace('\\', "/");
+        if validate_domain(&site.domain).is_err() {
+            append_devdock_log(
+                "WARN",
+                &format!("Skipping vhost with invalid domain '{}'", site.domain),
+            );
+            continue;
+        }
+        let Ok(doc_root) = validate_nginx_path(&site.doc_root) else {
+            append_devdock_log(
+                "WARN",
+                &format!("Skipping vhost '{}' with unsafe doc_root path", site.domain),
+            );
+            continue;
+        };
+        let safe_name = sanitize_nginx_comment(&site.name);
         let ssl_block = if site.ssl_enabled {
             if let Ok((cert_p, key_p)) = ensure_site_cert(&site.domain) {
                 let cert_str = cert_p.to_string_lossy().replace('\\', "/");
@@ -534,7 +616,7 @@ server {{
     }}
 }}
 "#,
-            name = site.name,
+            name = safe_name,
             http_port = cfg.ports.http,
             ssl_block = ssl_block,
             domain = site.domain,
@@ -581,7 +663,9 @@ pub fn sync_windows_hosts(cfg: &AppConfig) -> Result<String> {
         output.push_str(HOSTS_MARKER_START);
         output.push_str("\r\n");
         for site in &sites {
-            output.push_str(&format!("127.0.0.1       {}\r\n", site.domain));
+            if validate_domain(&site.domain).is_ok() {
+                output.push_str(&format!("127.0.0.1       {}\r\n", site.domain));
+            }
         }
         output.push_str(HOSTS_MARKER_END);
         output.push_str("\r\n");
@@ -609,14 +693,68 @@ pub fn sync_windows_hosts(cfg: &AppConfig) -> Result<String> {
             .args(["-NoProfile", "-Command", &ps_cmd])
             .creation_flags(CREATE_NO_WINDOW)
             .status()
-            .context("Failed to request Administrator permission for hosts file")?;
+            .context("Failed to request Administrator permission for hosts file");
 
+        let _ = fs::remove_file(&staging);
+        let status = status?;
         if !status.success() {
             return Err(anyhow!("Administrator elevation was cancelled or failed."));
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     let _ = fs::remove_file(&staging);
+
     append_devdock_log("INFO", &format!("Synced {} domains to Windows hosts file (elevated)", sites.len()));
     Ok(format!("Synced {} local domains to Windows hosts file!", sites.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_domain_blocks_injection_and_traversal() {
+        assert!(validate_domain("myapp.test").is_ok());
+        assert!(validate_domain("sub.my-app.local").is_ok());
+
+        // Path traversal
+        assert!(validate_domain("../../evil.test").is_err());
+        assert!(validate_domain("..\\evil.test").is_err());
+        assert!(validate_domain("foo/bar.test").is_err());
+
+        // Nginx & hosts injection
+        assert!(validate_domain("evil.test; include /etc/passwd;").is_err());
+        assert!(validate_domain("evil.test\r\n1.2.3.4 google.com").is_err());
+        assert!(validate_domain("evil.test foo.test").is_err());
+        assert!(validate_domain("*.evil.test").is_err());
+
+        // RFC-1123 edge cases
+        assert!(validate_domain("-bad.test").is_err());
+        assert!(validate_domain("bad-.test").is_err());
+        assert!(validate_domain("no-tld").is_err());
+        assert!(validate_domain("double..dot.test").is_err());
+        assert!(validate_domain("").is_err());
+    }
+
+    #[test]
+    fn test_normalize_custom_domain_sanitizes_or_rejects() {
+        assert_eq!(
+            normalize_custom_domain("https://MyApp.test/", "test").unwrap(),
+            "myapp.test"
+        );
+        assert_eq!(
+            normalize_custom_domain("my_cool_app", "test").unwrap(),
+            "my-cool-app.test"
+        );
+        assert!(normalize_custom_domain("evil.test; listen 9999;", "test").is_err());
+        assert!(normalize_custom_domain("../../escape.test", "test").is_err());
+    }
+
+    #[test]
+    fn test_nginx_path_validation() {
+        assert!(validate_nginx_path(r"D:\Projects\my app\public").is_ok());
+        assert!(validate_nginx_path("D:\\Projects\\bad\"\nlisten 8080;").is_err());
+        assert!(validate_nginx_path("D:\\Projects\\null\0byte").is_err());
+    }
 }
